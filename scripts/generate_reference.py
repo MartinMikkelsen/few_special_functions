@@ -24,6 +24,7 @@ the two disagree, so a table is never written from a single unchecked path.
 from __future__ import annotations
 
 import datetime
+import math
 import pathlib
 import platform
 import sys
@@ -578,60 +579,130 @@ def coulomb_auxiliary_tables() -> None:
 
 
 # ----------------------------------------------------------------------------
-# Struve functions
+# Mathieu functions
 
 
-def struve_h_minus_y(nu, x):
-    """H_nu(x) - Y_nu(x) by the positive integral DLMF 11.5.2."""
-    if (nu + mpf(0.5)) <= 0 and nu + mpf(0.5) == mpmath.floor(nu + mpf(0.5)):
-        return mpf(0)
-    integral = mpmath.quad(lambda t: mpmath.exp(-x * t) * (1 + t * t) ** (nu - mpf(0.5)),
-                           [0, 1 / x, 1, mpmath.inf])
-    return 2 * (x / 2) ** nu / (mpmath.sqrt(mpmath.pi) * mpmath.gamma(nu + mpf(0.5))) * integral
+def mathieu_solve(even: bool, m: int, q, extra: int = 40):
+    """Characteristic value and Fourier coefficients (wavenumbers, coefficients)
+    from the tridiagonal recurrence DLMF 28.4.5-28.4.8, by Sturm bisection and
+    inverse iteration at working precision; normalized and signed as in
+    DLMF 28.2(vi) (ce_m(0) > 0, se_m'(0) > 0, or the equivalent at pi/2)."""
+    p = m % 2
+    first, index = (p, m // 2) if even else ((1 if p else 2), (m - 1) // 2)
+    size = index + extra + int(6 * mpmath.sqrt(abs(q))) + 20
+    ks = [2 * i + first for i in range(size)]
+    diag = [mpf(k) ** 2 for k in ks]
+    off = [mpf(q)] * (size - 1)
+    if p:
+        diag[0] += q if even else -q
+    if even and not p:
+        off[0] *= mpmath.sqrt(2)
 
+    def below(x):
+        count, pivot = 0, mpf(1)
+        for i in range(size):
+            pivot = diag[i] - x - (off[i - 1] ** 2 / pivot if i else 0)
+            if pivot == 0:
+                pivot = -mpf(10) ** (-DPS * 2)
+            count += pivot < 0
+        return count
 
-def struve_l_integral(nu, x):
-    """L_nu(x) by DLMF 11.5.4 for nu > -1/2, and the recurrence DLMF 11.4.24
-    downward from orders above -1/2 otherwise."""
-    if nu > -mpf(0.5):
-        integral = mpmath.quad(lambda t: mpmath.sinh(x * mpmath.cos(t)) * mpmath.sin(t) ** (2 * nu),
-                               [0, mpmath.pi / 2])
-        return 2 * (x / 2) ** nu / (mpmath.sqrt(mpmath.pi) * mpmath.gamma(nu + mpf(0.5))) * integral
-    # L_nu = L_{nu+2} + 2(nu+1)/x L_{nu+1} + (x/2)^{nu+1} / (sqrt(pi) Gamma(nu+5/2)).
-    return (struve_l_integral(nu + 2, x) + 2 * (nu + 1) / x * struve_l_integral(nu + 1, x)
-            + (x / 2) ** (nu + 1) * mpmath.rgamma(nu + mpf(2.5)) / mpmath.sqrt(mpmath.pi))
+    lo = min(diag[i] - (abs(off[i - 1]) if i else 0) - (abs(off[i]) if i + 1 < size else 0) for i in range(size))
+    hi = max(diag[i] + (abs(off[i - 1]) if i else 0) + (abs(off[i]) if i + 1 < size else 0) for i in range(size))
+    while hi - lo > mpf(10) ** (-DPS + 5) * max(1, abs(lo)):
+        mid = (lo + hi) / 2
+        if below(mid) > index:
+            hi = mid
+        else:
+            lo = mid
+    a = (lo + hi) / 2
+    shifted = [d - a - mpf(10) ** (-DPS + 10) for d in diag]
 
+    def solve(rhs):
+        # Thomas algorithm; at DPS digits its rounding stays far below the
+        # checks (Mathieu's equation, normalization) applied to the result.
+        cp, dp = [mpf(0)] * size, [mpf(0)] * size
+        for i in range(size):
+            denominator = shifted[i] - (off[i - 1] * cp[i - 1] if i else 0)
+            cp[i] = off[i] / denominator if i + 1 < size else 0
+            dp[i] = (rhs[i] - (off[i - 1] * dp[i - 1] if i else 0)) / denominator
+        out = [mpf(0)] * size
+        for i in reversed(range(size)):
+            out[i] = dp[i] - (cp[i] * out[i + 1] if i + 1 < size else 0)
+        return out
 
-def struve_tables() -> None:
-    orders = [-2.5, -1.7, -1.0, -0.5, -0.3, 0.0, 0.25, 0.5, 1.0, 2.5, 10.0, 50.0]
-    xs = [1e-3, 0.5, 2.0, 7.0, 15.0, 29.999999, 30.0, 30.000001, 35.0, 60.0, 100.0, 1e3]
-    points = [(nu, x) for nu in orders for x in xs]
-    # The series/integral switch x^2 = 8(nu + 3/2) beyond x = 30, and the tails.
-    points += [(nu, x) for nu in (120.0, 300.0) for x in (30.0, 31.0, 34.0, 35.0, 49.0, 52.0, 200.0)]
-    points += [(0.0, -3.0), (1.0, -3.0), (2.0, -40.0), (-1.0, -0.5)]
-    rows = []
-    for nu, x in points:
-        nn, xx = mpf(nu), mpf(x)
-        h = mpmath.struveh(nn, xx)
-        if xx > 0:
-            y = mpmath.bessely(nn, xx)
-            if nn > -mpf(0.5) and abs(y) > mpf(10) ** 10 * abs(h):
-                # H = Y + I cancels for x << nu; DLMF 11.5.1 does not.
-                integral = mpmath.quad(lambda t: (1 - t * t) ** (nn - mpf(0.5)) * mpmath.sin(xx * t), [0, 1])
-                other = 2 * (xx / 2) ** nn / (mpmath.sqrt(mpmath.pi) * mpmath.gamma(nn + mpf(0.5))) * integral
-                agree(h, other, f"struve_h({nu}, {x}) by 11.5.1", rel=mpf(10) ** -20)
+    v = [mpf(1)] * size
+    for _ in range(3):
+        v = solve(v)
+        norm = mpmath.sqrt(sum(t * t for t in v))
+        v = [t / norm for t in v]
+    c = list(v)
+    if even and not p:
+        c[0] /= mpmath.sqrt(2)
+
+    def series(x, derivative):
+        total = mpf(0)
+        for k, ck in zip(ks, c):
+            if even:
+                total += ck * (-k * mpmath.sin(k * x) if derivative else mpmath.cos(k * x))
             else:
-                agree(h, y + struve_h_minus_y(nn, xx), f"struve_h({nu}, {x})",
-                      rel=mpf(10) ** -25, absolute=mpf(10) ** -30 * abs(y))
-        lvalue = mpmath.struvel(nn, xx) if abs(x) < 700 else None
-        if lvalue is not None and 0 < xx <= 100:
-            agree(lvalue, struve_l_integral(nn, xx), f"struve_l({nu}, {x})", rel=mpf(10) ** -20)
-        rows.append([fmt_float(nu), fmt_float(x), fmt(h),
-                     fmt(lvalue) if lvalue is not None else "nan",
-                     fmt_float(sc.struve(nu, x)), fmt_float(sc.modstruve(nu, x))])
-    write("struve", "H_nu(x) (DLMF 11.2.1), L_nu(x) (DLMF 11.2.2); cross-checked by 11.5.2, "
-          "11.5.4 and 11.4.24; l = nan where L overflows binary64",
-          ["nu", "x", "h", "l", "scipy_h", "scipy_l"], rows)
+                total += ck * (k * mpmath.cos(k * x) if derivative else mpmath.sin(k * x))
+        return total
+
+    n = m // 2
+    half = mpmath.pi / 2
+    if even:
+        at_zero = series(0, False)
+        at_half = (-1) ** n * series(half, False) if not p else (-1) ** (n + 1) * series(half, True)
+    else:
+        at_zero = series(0, True)
+        at_half = (-1) ** n * series(half, False) if p else (-1) ** n * series(half, True)
+    sign = mpmath.sign(at_zero if abs(at_zero) >= abs(at_half) else at_half)
+    # The conditions at 0 and at pi/2 are equivalent; both must hold when
+    # both are resolved.
+    if min(abs(at_zero), abs(at_half)) > mpf(10) ** -30 and mpmath.sign(at_zero) != mpmath.sign(at_half):
+        raise RuntimeError(f"mathieu sign conditions disagree: {even} {m} {q}")
+    # `series` reads `c`, so the sign is applied to the coefficients only.
+    c[:] = [sign * ck for ck in c]
+    return a, ks, c, series
+
+
+def mathieu_tables() -> None:
+    orders = [0, 1, 2, 3, 5, 10, 25]
+    qs = [-1000.0, -50.0, -2.5, -1e-3, 0.0, 1e-3, 0.7, 2.5, 10.0, 50.0, 250.0, 1000.0]
+    xs = [0.0, 0.37, 1.2, 1.5, 2.9, 7.5]
+    rows = []
+    for even in (True, False):
+        for m in orders:
+            if not even and m == 0:
+                continue
+            for q in qs:
+                a, ks, c, f = mathieu_solve(even, m, mpf(q))
+                # Truncation: a larger matrix gives the same value.
+                a2 = mathieu_solve(even, m, mpf(q), extra=80)[0]
+                agree(a, a2, f"mathieu a {even} {m} {q} truncation", rel=mpf(10) ** -30)
+                # Normalization: the integral of the square over a period is pi.
+                if abs(q) <= 50:
+                    norm = mpmath.quad(lambda x: f(x, False) ** 2, mpmath.linspace(0, 2 * mpmath.pi, 9))
+                    agree(norm, mpmath.pi, f"mathieu norm {even} {m} {q}", rel=mpf(10) ** -25)
+                for x in xs:
+                    xx = mpf(x)
+                    value, deriv = f(xx, False), f(xx, True)
+                    # Mathieu's equation, by differentiating the derivative series.
+                    second = mpmath.diff(lambda t: f(t, True), xx)
+                    residual = second + (a - 2 * q * mpmath.cos(2 * xx)) * value
+                    scale = abs(a) + 2 * abs(q) + max(ks[:len(ks) // 2]) ** 2
+                    agree(residual, mpf(0), f"mathieu ode {even} {m} {q} {x}", absolute=mpf(10) ** -25 * scale)
+                    fn = sc.mathieu_cem if even else sc.mathieu_sem
+                    sv, sd = fn(m, q, x * 180 / math.pi)
+                    sa = (sc.mathieu_a if even else sc.mathieu_b)(m, q)
+                    rows.append([str(int(not even)), str(m), fmt_float(q), fmt_float(x), fmt(a),
+                                 fmt(value), fmt(deriv), fmt_float(sa), fmt_float(sv), fmt_float(sd)])
+    write("mathieu", "characteristic values a_m(q), b_m(q) and ce_m(x,q), se_m(x,q) with "
+          "x-derivatives (DLMF 28.2, 28.4); odd = 0 for ce/a, 1 for se/b; cross-checked by "
+          "a larger truncation, the normalization integral and Mathieu's equation",
+          ["odd", "m", "q", "x", "characteristic", "value", "derivative",
+           "scipy_characteristic", "scipy_value", "scipy_derivative"], rows)
 
 
 TABLES = {
@@ -647,7 +718,7 @@ TABLES = {
     "whittaker": whittaker_tables,
     "coulomb": coulomb_tables,
     "coulomb_auxiliary": coulomb_auxiliary_tables,
-    "struve": struve_tables,
+    "mathieu": mathieu_tables,
 }
 
 

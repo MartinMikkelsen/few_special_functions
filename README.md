@@ -18,7 +18,7 @@ dependencies. It includes:
 - [Coulomb wave functions](https://en.wikipedia.org/wiki/Coulomb_wave_function)
 - [Dawson function](https://en.wikipedia.org/wiki/Dawson_function)
 - [Voigt profile](https://en.wikipedia.org/wiki/Voigt_profile)
-- [Struve functions](https://en.wikipedia.org/wiki/Struve_function) `H_ν` and `L_ν` of real order
+- [Mathieu functions](https://en.wikipedia.org/wiki/Mathieu_function) `ce_m`, `se_m` and characteristic values `a_m`, `b_m`
 
 The API uses `f64` for real-valued functions and `Complex<f64>` where the
 [FewSpecialFunctions.jl](https://github.com/MartinMikkelsen/FewSpecialFunctions.jl)
@@ -90,7 +90,8 @@ do not compile.
 | `parabolic_cylinder::u(a, x)` | `scipy.special.pbdv(-a - 0.5, x)[0]` |
 | `parabolic_cylinder::v(a, x)` | `scipy.special.pbvv(-a - 0.5, x)[0]` |
 | `parabolic_cylinder::w(a, x)` | `scipy.special.pbwa(a, x)[0]` |
-| `struve::struve_h(nu, x)`, `struve::struve_l(nu, x)` | `scipy.special.struve`, `scipy.special.modstruve` |
+| `mathieu::mathieu_a`, `mathieu_b` | `scipy.special.mathieu_a`, `mathieu_b` |
+| `mathieu::mathieu_ce(m, q, x)`, `mathieu_se`, `_derivative` | `scipy.special.mathieu_cem(m, q, x_degrees)`, `mathieu_sem` (derivative in radians) |
 
 The Clausen, Fermi–Dirac, Bose–Einstein, Debye, Whittaker and Coulomb
 families have no SciPy counterpart.
@@ -140,8 +141,9 @@ function, its error on the same points is shown for comparison.
 | `whittaker_m_complex`, `whittaker_w_complex` | 6 points | 4.7e-14 | — |
 | `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ ∈ {0, 0.5, 1, 2, 5, 10, 20}, η ∈ [−50, 50], ρ ∈ [1e-3, 1e3] | 4.7e-13 | — |
 | `coulomb::normalization` | ℓ ∈ [0, 5], η ∈ [−5, 10] | 6.2e-14 | — |
-| `struve_h`, `struve_l` | ν ∈ [−2.5, 50], x ∈ [1e-3, 1e3] | 6.6e-14 | 3.0e-13 |
-| `struve_h`, `struve_l` | ν ∈ {120, 300}, x ∈ [30, 200] | 3.7e-13 | 3.0e-13 |
+| `mathieu_a`, `mathieu_b` (error / max(\|a\|, m², \|q\|)) | m ∈ [0, 25], q ∈ [−1000, 1000] | 6.7e-16 | 0.50 (m = 25, q = 250) |
+| `mathieu_ce`, `mathieu_se` (error / max(\|value\|, 1)) | same, x ∈ [0, 7.5] | 9.5e-15 | 1.9 (m = 25, q = 250) |
+| `mathieu_ce_derivative`, `mathieu_se_derivative` (error / max(\|value\|, m)) | same | 2.4e-14 | 1.3 |
 | `coulomb::phase`, `coulomb::aux_g` | the 61 points of `phi_dot` | 2.2e-14 | — |
 | `coulomb::phi_dot`, `coulomb::psi`, `coulomb::i` | ℓ ∈ {0, 0.5, 1, 1.5, 2, 3.5, 4, 6}, η ∈ {−0.7, 0.2, 0.5, 1.2, 2}, ρ ∈ [0.5, 5] | 2.0e-10 (median 2e-14) | — |
 | `coulomb::psi_complex`, `coulomb::i_complex` | 12 points with complex η, ρ | 2.7e-14 | — |

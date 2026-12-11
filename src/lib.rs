@@ -71,6 +71,7 @@ pub mod debye;
 pub mod fermi_dirac;
 pub mod fresnel;
 pub mod marcum_q;
+pub mod mathieu;
 pub mod parabolic_cylinder;
 pub mod struve;
 pub mod voigt;
