@@ -47,7 +47,7 @@ const MAX_TERMS: usize = 100_000;
 const MAX_INTERVALS: usize = 10_000;
 
 /// `(ln|Γ(z)|, sign Γ(z))` for real `z` that is not a pole.
-fn log_gamma_signed(z: f64) -> (f64, f64) {
+pub(crate) fn log_gamma_signed(z: f64) -> (f64, f64) {
     if z > 0.0 {
         return (log_gamma_complex(Complex64::new(z, 0.0)).re, 1.0);
     }

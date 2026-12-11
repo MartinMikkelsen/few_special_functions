@@ -634,6 +634,38 @@ def struve_tables() -> None:
           ["nu", "x", "h", "l", "scipy_h", "scipy_l"], rows)
 
 
+# ----------------------------------------------------------------------------
+# Jahnke-Emden lambda function
+
+
+def jahnke_emden_tables() -> None:
+    orders = [-2.5, -1.5, -0.7, -0.5, 0.0, 0.5, 1.0, 2.3, 10.0, 50.0, 200.0]
+    xs = [1e-8, 0.1, 1.0, 2.4, 5.0, 10.0, 30.0, 100.0, 250.0, 1e3, 1e5]
+    points = [(nu, x) for nu in orders for x in xs] + [(1.0, -3.0), (0.5, -10.0), (-0.7, -1e3)]
+    rows = []
+    for nu, x in points:
+        nn, xx = mpf(nu), mpf(x)
+        b = nn + 1
+        value = mpmath.hyp0f1(b, -xx * xx / 4)
+        deriv = -xx / (2 * b) * mpmath.hyp0f1(b + 1, -xx * xx / 4)
+        # Bessel form, with a cancellation-free absolute scale near zeros of J.
+        ax = abs(xx)
+        prefactor = mpmath.gamma(b) * (2 / ax) ** nn
+        agree(value, prefactor * mpmath.besselj(nn, ax), f"lambda({nu}, {x})",
+              rel=mpf(10) ** -25, absolute=mpf(10) ** -30 * abs(prefactor))
+        agree(deriv, -mpmath.sign(xx) * prefactor * mpmath.besselj(nn + 1, ax),
+              f"lambda'({nu}, {x})", rel=mpf(10) ** -25, absolute=mpf(10) ** -30 * abs(prefactor))
+        scipy_value = scipy_deriv = float("nan")
+        if nu >= 0 and x > 0:
+            vl, dl = sc.lmbda(nu, x)
+            scipy_value, scipy_deriv = float(vl[-1]), float(dl[-1])
+        rows.append([fmt_float(nu), fmt_float(x), fmt(value), fmt(deriv),
+                     fmt_float(scipy_value), fmt_float(scipy_deriv)])
+    write("jahnke_emden", "Lambda_nu(x) = 0F1(; nu+1; -x^2/4) = Gamma(nu+1) (2/x)^nu J_nu(x), "
+          "and its x-derivative; cross-checked by the Bessel form",
+          ["nu", "x", "value", "derivative", "scipy", "scipy_derivative"], rows)
+
+
 TABLES = {
     "clausen": clausen_tables,
     "fermi_dirac": fermi_dirac_tables,
@@ -648,6 +680,7 @@ TABLES = {
     "coulomb": coulomb_tables,
     "coulomb_auxiliary": coulomb_auxiliary_tables,
     "struve": struve_tables,
+    "jahnke_emden": jahnke_emden_tables,
 }
 
 

@@ -12,7 +12,7 @@
 mod reference;
 
 use few_special_functions::{
-    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
+    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
     parabolic_cylinder as pcf, struve, voigt, whittaker,
 };
 use reference::{Check, Report, Table};
@@ -280,6 +280,24 @@ fn struve_functions() {
         .parity("scipy_l")
         .run(&mut report, |row| {
             struve::struve_l(row.get("nu"), row.get("x"))
+        });
+    report.finish();
+}
+
+#[test]
+fn jahnke_emden_lambda() {
+    let table = table!("jahnke_emden");
+    let inputs = &["nu", "x"];
+    let mut report = Report::default();
+    Check::new(&table, "Lambda_nu(x)", inputs, "value", 2e-13)
+        .parity("scipy")
+        .run(&mut report, |row| {
+            jahnke_emden::lambda(row.get("nu"), row.get("x"))
+        });
+    Check::new(&table, "Lambda_nu'(x)", inputs, "derivative", 2e-13)
+        .parity("scipy_derivative")
+        .run(&mut report, |row| {
+            jahnke_emden::lambda_derivative(row.get("nu"), row.get("x"))
         });
     report.finish();
 }

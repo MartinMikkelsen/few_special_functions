@@ -19,6 +19,7 @@ dependencies. It includes:
 - [Dawson function](https://en.wikipedia.org/wiki/Dawson_function)
 - [Voigt profile](https://en.wikipedia.org/wiki/Voigt_profile)
 - [Struve functions](https://en.wikipedia.org/wiki/Struve_function) `H_ν` and `L_ν` of real order
+- Jahnke–Emden lambda function `Λ_ν` and its derivative
 
 The API uses `f64` for real-valued functions and `Complex<f64>` where the
 [FewSpecialFunctions.jl](https://github.com/MartinMikkelsen/FewSpecialFunctions.jl)
@@ -91,6 +92,7 @@ do not compile.
 | `parabolic_cylinder::v(a, x)` | `scipy.special.pbvv(-a - 0.5, x)[0]` |
 | `parabolic_cylinder::w(a, x)` | `scipy.special.pbwa(a, x)[0]` |
 | `struve::struve_h(nu, x)`, `struve::struve_l(nu, x)` | `scipy.special.struve`, `scipy.special.modstruve` |
+| `jahnke_emden::lambda(nu, x)`, `lambda_derivative` | `scipy.special.lmbda(nu, x)`, last entries (`nu ≥ 0`, `x ≥ 0`) |
 
 The Clausen, Fermi–Dirac, Bose–Einstein, Debye, Whittaker and Coulomb
 families have no SciPy counterpart.
@@ -142,6 +144,7 @@ function, its error on the same points is shown for comparison.
 | `coulomb::normalization` | ℓ ∈ [0, 5], η ∈ [−5, 10] | 6.2e-14 | — |
 | `struve_h`, `struve_l` | ν ∈ [−2.5, 50], x ∈ [1e-3, 1e3] | 6.6e-14 | 3.0e-13 |
 | `struve_h`, `struve_l` | ν ∈ {120, 300}, x ∈ [30, 200] | 3.7e-13 | 3.0e-13 |
+| `jahnke_emden::lambda`, `lambda_derivative` | ν ∈ [−2.5, 200], \|x\| ∈ [1e-8, 1e5] | 1.4e-13 | 9.6e-13 (NaN at x = 1e5) |
 | `coulomb::phase`, `coulomb::aux_g` | the 61 points of `phi_dot` | 2.2e-14 | — |
 | `coulomb::phi_dot`, `coulomb::psi`, `coulomb::i` | ℓ ∈ {0, 0.5, 1, 1.5, 2, 3.5, 4, 6}, η ∈ {−0.7, 0.2, 0.5, 1.2, 2}, ρ ∈ [0.5, 5] | 2.0e-10 (median 2e-14) | — |
 | `coulomb::psi_complex`, `coulomb::i_complex` | 12 points with complex η, ρ | 2.7e-14 | — |
