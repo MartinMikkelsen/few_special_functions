@@ -12,8 +12,8 @@
 mod reference;
 
 use few_special_functions::{
-    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q, mathieu,
-    parabolic_cylinder as pcf, voigt, whittaker,
+    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
+    mathieu, parabolic_cylinder as pcf, struve, voigt, whittaker,
 };
 use reference::{Check, Report, Table};
 
@@ -266,6 +266,24 @@ fn coulomb_wave_functions() {
     report.finish();
 }
 
+#[test]
+fn struve_functions() {
+    let table = table!("struve");
+    let inputs = &["nu", "x"];
+    let mut report = Report::default();
+    Check::new(&table, "H_nu(x)", inputs, "h", 5e-13)
+        .parity("scipy_h")
+        .run(&mut report, |row| {
+            struve::struve_h(row.get("nu"), row.get("x"))
+        });
+    Check::new(&table, "L_nu(x)", inputs, "l", 5e-13)
+        .parity("scipy_l")
+        .run(&mut report, |row| {
+            struve::struve_l(row.get("nu"), row.get("x"))
+        });
+    report.finish();
+}
+
 /// Mathieu functions are checked on the scale of their absolute error (see the
 /// `mathieu` module documentation): characteristic values relative to
 /// `max(|a|, m², |q|, 1)`, functions and derivatives relative to
@@ -330,4 +348,22 @@ fn mathieu_functions() {
     for i in 0..3 {
         assert!(worst[i].0 <= tolerances[i], "{}", worst[i].1);
     }
+}
+
+#[test]
+fn jahnke_emden_lambda() {
+    let table = table!("jahnke_emden");
+    let inputs = &["nu", "x"];
+    let mut report = Report::default();
+    Check::new(&table, "Lambda_nu(x)", inputs, "value", 2e-13)
+        .parity("scipy")
+        .run(&mut report, |row| {
+            jahnke_emden::lambda(row.get("nu"), row.get("x"))
+        });
+    Check::new(&table, "Lambda_nu'(x)", inputs, "derivative", 2e-13)
+        .parity("scipy_derivative")
+        .run(&mut report, |row| {
+            jahnke_emden::lambda_derivative(row.get("nu"), row.get("x"))
+        });
+    report.finish();
 }
