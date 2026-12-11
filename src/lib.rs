@@ -73,9 +73,11 @@ pub mod fresnel;
 pub mod marcum_q;
 pub mod mathieu;
 pub mod parabolic_cylinder;
+pub mod struve;
 pub mod voigt;
 pub mod whittaker;
 
+mod bessel;
 mod error;
 mod numerics;
 
