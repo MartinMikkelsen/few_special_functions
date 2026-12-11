@@ -12,7 +12,7 @@
 mod reference;
 
 use few_special_functions::{
-    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
+    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q, mathieu,
     parabolic_cylinder as pcf, voigt, whittaker,
 };
 use reference::{Check, Report, Table};
@@ -264,4 +264,70 @@ fn coulomb_wave_functions() {
         });
     }
     report.finish();
+}
+
+/// Mathieu functions are checked on the scale of their absolute error (see the
+/// `mathieu` module documentation): characteristic values relative to
+/// `max(|a|, m², |q|, 1)`, functions and derivatives relative to
+/// `max(|value|, 1)` and `max(|value|, m, 1)`.
+#[test]
+fn mathieu_functions() {
+    use mathieu::{MathieuFunction, Parity};
+    let table = table!("mathieu");
+    let mut worst = [
+        (0.0_f64, String::new()),
+        (0.0, String::new()),
+        (0.0, String::new()),
+    ];
+    let mut scipy_worst = [0.0_f64; 3];
+    for row in table.rows() {
+        let parity = if row.get("odd") == 0.0 {
+            Parity::Even
+        } else {
+            Parity::Odd
+        };
+        let (m, q, x) = (row.get("m"), row.get("q"), row.get("x"));
+        let f = MathieuFunction::new(parity, m as u32, q).expect("valid order and q");
+        let scales = [
+            row.get("characteristic")
+                .abs()
+                .max(m * m)
+                .max(q.abs())
+                .max(1.0),
+            row.get("value").abs().max(1.0),
+            row.get("derivative").abs().max(m).max(1.0),
+        ];
+        let got = [f.characteristic_value(), f.value(x), f.derivative(x)];
+        let columns = ["characteristic", "value", "derivative"];
+        for i in 0..3 {
+            let want = row.get(columns[i]);
+            let err = (got[i] - want).abs() / scales[i];
+            if err > worst[i].0 || err.is_nan() {
+                worst[i] = (
+                    err,
+                    format!(
+                        "{parity:?} m={m} q={q} x={x}: got {:e}, want {want:e}",
+                        got[i]
+                    ),
+                );
+            }
+            let scipy = row.get(&format!("scipy_{}", columns[i]));
+            scipy_worst[i] = scipy_worst[i].max((scipy - want).abs() / scales[i]);
+        }
+    }
+    let tolerances = [1e-14, 5e-14, 5e-14];
+    for i in 0..3 {
+        println!(
+            "mathieu {:<15} n={} max {:.1e} tol {:.0e}, scipy max {:.1e}  worst at {}",
+            ["characteristic", "value", "derivative"][i],
+            table.rows().count(),
+            worst[i].0,
+            tolerances[i],
+            scipy_worst[i],
+            worst[i].1
+        );
+    }
+    for i in 0..3 {
+        assert!(worst[i].0 <= tolerances[i], "{}", worst[i].1);
+    }
 }

@@ -24,6 +24,7 @@ the two disagree, so a table is never written from a single unchecked path.
 from __future__ import annotations
 
 import datetime
+import math
 import pathlib
 import platform
 import sys
@@ -577,6 +578,133 @@ def coulomb_auxiliary_tables() -> None:
           ["ell", "eta_re", "eta_im", "rho_re", "rho_im", "psi_re", "psi_im", "i_re", "i_im"], rows)
 
 
+# ----------------------------------------------------------------------------
+# Mathieu functions
+
+
+def mathieu_solve(even: bool, m: int, q, extra: int = 40):
+    """Characteristic value and Fourier coefficients (wavenumbers, coefficients)
+    from the tridiagonal recurrence DLMF 28.4.5-28.4.8, by Sturm bisection and
+    inverse iteration at working precision; normalized and signed as in
+    DLMF 28.2(vi) (ce_m(0) > 0, se_m'(0) > 0, or the equivalent at pi/2)."""
+    p = m % 2
+    first, index = (p, m // 2) if even else ((1 if p else 2), (m - 1) // 2)
+    size = index + extra + int(6 * mpmath.sqrt(abs(q))) + 20
+    ks = [2 * i + first for i in range(size)]
+    diag = [mpf(k) ** 2 for k in ks]
+    off = [mpf(q)] * (size - 1)
+    if p:
+        diag[0] += q if even else -q
+    if even and not p:
+        off[0] *= mpmath.sqrt(2)
+
+    def below(x):
+        count, pivot = 0, mpf(1)
+        for i in range(size):
+            pivot = diag[i] - x - (off[i - 1] ** 2 / pivot if i else 0)
+            if pivot == 0:
+                pivot = -mpf(10) ** (-DPS * 2)
+            count += pivot < 0
+        return count
+
+    lo = min(diag[i] - (abs(off[i - 1]) if i else 0) - (abs(off[i]) if i + 1 < size else 0) for i in range(size))
+    hi = max(diag[i] + (abs(off[i - 1]) if i else 0) + (abs(off[i]) if i + 1 < size else 0) for i in range(size))
+    while hi - lo > mpf(10) ** (-DPS + 5) * max(1, abs(lo)):
+        mid = (lo + hi) / 2
+        if below(mid) > index:
+            hi = mid
+        else:
+            lo = mid
+    a = (lo + hi) / 2
+    shifted = [d - a - mpf(10) ** (-DPS + 10) for d in diag]
+
+    def solve(rhs):
+        # Thomas algorithm; at DPS digits its rounding stays far below the
+        # checks (Mathieu's equation, normalization) applied to the result.
+        cp, dp = [mpf(0)] * size, [mpf(0)] * size
+        for i in range(size):
+            denominator = shifted[i] - (off[i - 1] * cp[i - 1] if i else 0)
+            cp[i] = off[i] / denominator if i + 1 < size else 0
+            dp[i] = (rhs[i] - (off[i - 1] * dp[i - 1] if i else 0)) / denominator
+        out = [mpf(0)] * size
+        for i in reversed(range(size)):
+            out[i] = dp[i] - (cp[i] * out[i + 1] if i + 1 < size else 0)
+        return out
+
+    v = [mpf(1)] * size
+    for _ in range(3):
+        v = solve(v)
+        norm = mpmath.sqrt(sum(t * t for t in v))
+        v = [t / norm for t in v]
+    c = list(v)
+    if even and not p:
+        c[0] /= mpmath.sqrt(2)
+
+    def series(x, derivative):
+        total = mpf(0)
+        for k, ck in zip(ks, c):
+            if even:
+                total += ck * (-k * mpmath.sin(k * x) if derivative else mpmath.cos(k * x))
+            else:
+                total += ck * (k * mpmath.cos(k * x) if derivative else mpmath.sin(k * x))
+        return total
+
+    n = m // 2
+    half = mpmath.pi / 2
+    if even:
+        at_zero = series(0, False)
+        at_half = (-1) ** n * series(half, False) if not p else (-1) ** (n + 1) * series(half, True)
+    else:
+        at_zero = series(0, True)
+        at_half = (-1) ** n * series(half, False) if p else (-1) ** n * series(half, True)
+    sign = mpmath.sign(at_zero if abs(at_zero) >= abs(at_half) else at_half)
+    # The conditions at 0 and at pi/2 are equivalent; both must hold when
+    # both are resolved.
+    if min(abs(at_zero), abs(at_half)) > mpf(10) ** -30 and mpmath.sign(at_zero) != mpmath.sign(at_half):
+        raise RuntimeError(f"mathieu sign conditions disagree: {even} {m} {q}")
+    # `series` reads `c`, so the sign is applied to the coefficients only.
+    c[:] = [sign * ck for ck in c]
+    return a, ks, c, series
+
+
+def mathieu_tables() -> None:
+    orders = [0, 1, 2, 3, 5, 10, 25]
+    qs = [-1000.0, -50.0, -2.5, -1e-3, 0.0, 1e-3, 0.7, 2.5, 10.0, 50.0, 250.0, 1000.0]
+    xs = [0.0, 0.37, 1.2, 1.5, 2.9, 7.5]
+    rows = []
+    for even in (True, False):
+        for m in orders:
+            if not even and m == 0:
+                continue
+            for q in qs:
+                a, ks, c, f = mathieu_solve(even, m, mpf(q))
+                # Truncation: a larger matrix gives the same value.
+                a2 = mathieu_solve(even, m, mpf(q), extra=80)[0]
+                agree(a, a2, f"mathieu a {even} {m} {q} truncation", rel=mpf(10) ** -30)
+                # Normalization: the integral of the square over a period is pi.
+                if abs(q) <= 50:
+                    norm = mpmath.quad(lambda x: f(x, False) ** 2, mpmath.linspace(0, 2 * mpmath.pi, 9))
+                    agree(norm, mpmath.pi, f"mathieu norm {even} {m} {q}", rel=mpf(10) ** -25)
+                for x in xs:
+                    xx = mpf(x)
+                    value, deriv = f(xx, False), f(xx, True)
+                    # Mathieu's equation, by differentiating the derivative series.
+                    second = mpmath.diff(lambda t: f(t, True), xx)
+                    residual = second + (a - 2 * q * mpmath.cos(2 * xx)) * value
+                    scale = abs(a) + 2 * abs(q) + max(ks[:len(ks) // 2]) ** 2
+                    agree(residual, mpf(0), f"mathieu ode {even} {m} {q} {x}", absolute=mpf(10) ** -25 * scale)
+                    fn = sc.mathieu_cem if even else sc.mathieu_sem
+                    sv, sd = fn(m, q, x * 180 / math.pi)
+                    sa = (sc.mathieu_a if even else sc.mathieu_b)(m, q)
+                    rows.append([str(int(not even)), str(m), fmt_float(q), fmt_float(x), fmt(a),
+                                 fmt(value), fmt(deriv), fmt_float(sa), fmt_float(sv), fmt_float(sd)])
+    write("mathieu", "characteristic values a_m(q), b_m(q) and ce_m(x,q), se_m(x,q) with "
+          "x-derivatives (DLMF 28.2, 28.4); odd = 0 for ce/a, 1 for se/b; cross-checked by "
+          "a larger truncation, the normalization integral and Mathieu's equation",
+          ["odd", "m", "q", "x", "characteristic", "value", "derivative",
+           "scipy_characteristic", "scipy_value", "scipy_derivative"], rows)
+
+
 TABLES = {
     "clausen": clausen_tables,
     "fermi_dirac": fermi_dirac_tables,
@@ -590,6 +718,7 @@ TABLES = {
     "whittaker": whittaker_tables,
     "coulomb": coulomb_tables,
     "coulomb_auxiliary": coulomb_auxiliary_tables,
+    "mathieu": mathieu_tables,
 }
 
 
