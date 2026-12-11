@@ -72,9 +72,11 @@ pub mod fermi_dirac;
 pub mod fresnel;
 pub mod marcum_q;
 pub mod parabolic_cylinder;
+pub mod struve;
 pub mod voigt;
 pub mod whittaker;
 
+mod bessel;
 mod error;
 mod numerics;
 

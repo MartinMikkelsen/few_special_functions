@@ -13,7 +13,7 @@ mod reference;
 
 use few_special_functions::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
-    parabolic_cylinder as pcf, voigt, whittaker,
+    parabolic_cylinder as pcf, struve, voigt, whittaker,
 };
 use reference::{Check, Report, Table};
 
@@ -263,5 +263,23 @@ fn coulomb_wave_functions() {
             function(row.get("ell"), row.get("eta"), row.get("rho"))
         });
     }
+    report.finish();
+}
+
+#[test]
+fn struve_functions() {
+    let table = table!("struve");
+    let inputs = &["nu", "x"];
+    let mut report = Report::default();
+    Check::new(&table, "H_nu(x)", inputs, "h", 5e-13)
+        .parity("scipy_h")
+        .run(&mut report, |row| {
+            struve::struve_h(row.get("nu"), row.get("x"))
+        });
+    Check::new(&table, "L_nu(x)", inputs, "l", 5e-13)
+        .parity("scipy_l")
+        .run(&mut report, |row| {
+            struve::struve_l(row.get("nu"), row.get("x"))
+        });
     report.finish();
 }

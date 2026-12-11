@@ -577,6 +577,63 @@ def coulomb_auxiliary_tables() -> None:
           ["ell", "eta_re", "eta_im", "rho_re", "rho_im", "psi_re", "psi_im", "i_re", "i_im"], rows)
 
 
+# ----------------------------------------------------------------------------
+# Struve functions
+
+
+def struve_h_minus_y(nu, x):
+    """H_nu(x) - Y_nu(x) by the positive integral DLMF 11.5.2."""
+    if (nu + mpf(0.5)) <= 0 and nu + mpf(0.5) == mpmath.floor(nu + mpf(0.5)):
+        return mpf(0)
+    integral = mpmath.quad(lambda t: mpmath.exp(-x * t) * (1 + t * t) ** (nu - mpf(0.5)),
+                           [0, 1 / x, 1, mpmath.inf])
+    return 2 * (x / 2) ** nu / (mpmath.sqrt(mpmath.pi) * mpmath.gamma(nu + mpf(0.5))) * integral
+
+
+def struve_l_integral(nu, x):
+    """L_nu(x) by DLMF 11.5.4 for nu > -1/2, and the recurrence DLMF 11.4.24
+    downward from orders above -1/2 otherwise."""
+    if nu > -mpf(0.5):
+        integral = mpmath.quad(lambda t: mpmath.sinh(x * mpmath.cos(t)) * mpmath.sin(t) ** (2 * nu),
+                               [0, mpmath.pi / 2])
+        return 2 * (x / 2) ** nu / (mpmath.sqrt(mpmath.pi) * mpmath.gamma(nu + mpf(0.5))) * integral
+    # L_nu = L_{nu+2} + 2(nu+1)/x L_{nu+1} + (x/2)^{nu+1} / (sqrt(pi) Gamma(nu+5/2)).
+    return (struve_l_integral(nu + 2, x) + 2 * (nu + 1) / x * struve_l_integral(nu + 1, x)
+            + (x / 2) ** (nu + 1) * mpmath.rgamma(nu + mpf(2.5)) / mpmath.sqrt(mpmath.pi))
+
+
+def struve_tables() -> None:
+    orders = [-2.5, -1.7, -1.0, -0.5, -0.3, 0.0, 0.25, 0.5, 1.0, 2.5, 10.0, 50.0]
+    xs = [1e-3, 0.5, 2.0, 7.0, 15.0, 29.999999, 30.0, 30.000001, 35.0, 60.0, 100.0, 1e3]
+    points = [(nu, x) for nu in orders for x in xs]
+    # The series/integral switch x^2 = 8(nu + 3/2) beyond x = 30, and the tails.
+    points += [(nu, x) for nu in (120.0, 300.0) for x in (30.0, 31.0, 34.0, 35.0, 49.0, 52.0, 200.0)]
+    points += [(0.0, -3.0), (1.0, -3.0), (2.0, -40.0), (-1.0, -0.5)]
+    rows = []
+    for nu, x in points:
+        nn, xx = mpf(nu), mpf(x)
+        h = mpmath.struveh(nn, xx)
+        if xx > 0:
+            y = mpmath.bessely(nn, xx)
+            if nn > -mpf(0.5) and abs(y) > mpf(10) ** 10 * abs(h):
+                # H = Y + I cancels for x << nu; DLMF 11.5.1 does not.
+                integral = mpmath.quad(lambda t: (1 - t * t) ** (nn - mpf(0.5)) * mpmath.sin(xx * t), [0, 1])
+                other = 2 * (xx / 2) ** nn / (mpmath.sqrt(mpmath.pi) * mpmath.gamma(nn + mpf(0.5))) * integral
+                agree(h, other, f"struve_h({nu}, {x}) by 11.5.1", rel=mpf(10) ** -20)
+            else:
+                agree(h, y + struve_h_minus_y(nn, xx), f"struve_h({nu}, {x})",
+                      rel=mpf(10) ** -25, absolute=mpf(10) ** -30 * abs(y))
+        lvalue = mpmath.struvel(nn, xx) if abs(x) < 700 else None
+        if lvalue is not None and 0 < xx <= 100:
+            agree(lvalue, struve_l_integral(nn, xx), f"struve_l({nu}, {x})", rel=mpf(10) ** -20)
+        rows.append([fmt_float(nu), fmt_float(x), fmt(h),
+                     fmt(lvalue) if lvalue is not None else "nan",
+                     fmt_float(sc.struve(nu, x)), fmt_float(sc.modstruve(nu, x))])
+    write("struve", "H_nu(x) (DLMF 11.2.1), L_nu(x) (DLMF 11.2.2); cross-checked by 11.5.2, "
+          "11.5.4 and 11.4.24; l = nan where L overflows binary64",
+          ["nu", "x", "h", "l", "scipy_h", "scipy_l"], rows)
+
+
 TABLES = {
     "clausen": clausen_tables,
     "fermi_dirac": fermi_dirac_tables,
@@ -590,6 +647,7 @@ TABLES = {
     "whittaker": whittaker_tables,
     "coulomb": coulomb_tables,
     "coulomb_auxiliary": coulomb_auxiliary_tables,
+    "struve": struve_tables,
 }
 
 
