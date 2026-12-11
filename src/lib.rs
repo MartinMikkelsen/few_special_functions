@@ -70,6 +70,7 @@ pub mod dawson;
 pub mod debye;
 pub mod fermi_dirac;
 pub mod fresnel;
+pub mod jahnke_emden;
 pub mod marcum_q;
 pub mod mathieu;
 pub mod parabolic_cylinder;
