@@ -635,6 +635,57 @@ def struve_tables() -> None:
           ["nu", "x", "h", "l", "scipy_h", "scipy_l"], rows)
 
 
+def struve_series(nu, x, sign):
+    """H_nu(x) (sign -1) or L_nu(x) (sign 1) by direct summation of DLMF
+    11.2.1 or 11.2.2, with the working precision raised until at least 90 bits
+    survive the cancellation."""
+    prec = 250
+    while True:
+        with mpmath.workprec(prec):
+            shift, q = mpf(nu) + mpf(1.5), (mpf(x) / 2) ** 2
+            # The first terms vanish at the poles of Gamma(k + nu + 3/2).
+            k = int(1 - shift) if shift <= 0 and shift == mpmath.floor(shift) else 0
+            term = (mpf(x) / 2) ** (2 * k + mpf(nu) + 1) * sign ** k
+            term *= mpmath.rgamma(k + mpf(1.5)) * mpmath.rgamma(k + shift)
+            total, largest = term, abs(term)
+            while True:
+                product = (k + shift) * (k + mpf(1.5))
+                term *= sign * q / product
+                total += term
+                largest = max(largest, abs(term))
+                if k + shift > 0 and product > 2 * q and abs(term) < mpmath.ldexp(largest, -prec):
+                    break
+                k += 1
+            lost = int(mpmath.log(largest / abs(total), 2)) if total else prec
+        if prec - lost > 90:
+            return total
+        prec += lost + 60
+
+
+def struve_large_order_tables() -> None:
+    """Large orders of both signs: below, at and above x = |nu|, overflow included."""
+    points = [(nu, x) for nu in (-10000.0, -3000.25, -1000.0, -316.22776601683796, -100.5, -40.3)
+              for x in (0.3 * abs(nu), 0.8 * abs(nu), abs(nu), 1.3 * abs(nu))]
+    points += [(-316.22776601683796, x) for x in (158.48931924611142, 630.957344480193, 2500.0)]
+    points += [(-10000.0, x) for x in (158.48931924611142, 2511.88643150958)]
+    points += [(nu, x) for nu in (400.3, 1000.0, 5000.0, 10000.0) for x in (0.4 * nu, 0.7 * nu, nu, 1.5 * nu)]
+    points += [(-12.3, 30.0), (-25.75, 14.0), (-7.2, 100.0), (-2.6, 45.0), (-1.7, 60.0)]
+    rows = []
+    for nu, x in points:
+        values = []
+        for sign, check in ((-1, mpmath.struveh), (1, mpmath.struvel)):
+            value = struve_series(nu, x, sign)
+            if abs(nu) < 500 and x < 200:
+                agree(value, check(mpf(nu), mpf(x)), f"struve({nu}, {x})", rel=mpf(10) ** -22)
+            overflow = abs(value) > mpf(sys.float_info.max)
+            values.append(("inf" if value > 0 else "-inf") if overflow else fmt(value))
+        rows.append([fmt_float(nu), fmt_float(x), *values,
+                     fmt_float(sc.struve(nu, x)), fmt_float(sc.modstruve(nu, x))])
+    write("struve_large_order", "H_nu(x) (DLMF 11.2.1), L_nu(x) (DLMF 11.2.2) by direct summation; "
+          "cross-checked by mpmath's struveh and struvel for |nu| < 500; inf where binary64 overflows",
+          ["nu", "x", "h", "l", "scipy_h", "scipy_l"], rows)
+
+
 # ----------------------------------------------------------------------------
 # Mathieu functions
 
@@ -809,6 +860,7 @@ TABLES = {
     "coulomb_auxiliary": coulomb_auxiliary_tables,
     "mathieu": mathieu_tables,
     "struve": struve_tables,
+    "struve_large_order": struve_large_order_tables,
     "jahnke_emden": jahnke_emden_tables,
 }
 
