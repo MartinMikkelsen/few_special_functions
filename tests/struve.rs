@@ -37,7 +37,6 @@ fn boundary_values() {
     assert_eq!(struve_h(0.0, 0.0), 0.0);
     assert_eq!(struve_l(2.5, 0.0), 0.0);
     assert_eq!(struve_h(-1.0, 0.0), 2.0 / PI);
-    assert!(struve_h(-1.5, 0.0).is_nan());
     assert!(struve_h(f64::NAN, 1.0).is_nan());
     assert!(struve_l(1.0, f64::NAN).is_nan());
     // Non-integer order is complex for x < 0.
@@ -48,6 +47,58 @@ fn boundary_values() {
     assert_eq!(struve_h(2.0, f64::INFINITY), f64::INFINITY);
     assert_eq!(struve_l(0.0, f64::INFINITY), f64::INFINITY);
     assert!(struve_h_checked(3.0, 7.0).is_ok());
+}
+
+/// The limits for x → 0+ below ν = −1: the sign of the first series term, or 0
+/// where the functions are Bessel functions of positive order (DLMF 11.4.3-4).
+#[test]
+fn limits_at_zero_for_negative_orders() {
+    for f in [struve_h, struve_l] {
+        assert_eq!(f(-1.25, 0.0), f64::INFINITY); // Γ(1/4) > 0
+        assert_eq!(f(-2.0, 0.0), f64::NEG_INFINITY); // Γ(−1/2) < 0
+        assert_eq!(f(-3.0, 0.0), f64::INFINITY); // Γ(−3/2) > 0
+        assert_eq!(f(-10.0, 0.0), f64::NEG_INFINITY);
+        for nu in [-1.5, -2.5, -100.5] {
+            assert_eq!(f(nu, 0.0), 0.0);
+        }
+        // The function near 0 has the sign of the limit.
+        for nu in [-1.25, -2.0, -3.0, -4.3, -10.0] {
+            assert_eq!(f(nu, 0.0).signum(), f(nu, 1e-9).signum(), "{nu}");
+        }
+    }
+}
+
+/// L_{−(n+1/2)} = I_{n+1/2} and H_{−(n+1/2)} = (−1)^n J_{n+1/2} (DLMF 11.4.3-4), n = 1.
+#[test]
+fn negative_half_integer_orders_are_bessel_functions() {
+    for x in [0.8, 6.0, 45.0, 300.0] {
+        let s = (2.0 / (PI * x)).sqrt();
+        close(struve_l(-1.5, x), s * (x.cosh() - x.sinh() / x), 1e-13);
+        close(struve_h(-1.5, x), -s * (x.sin() / x - x.cos()), 1e-12);
+    }
+}
+
+/// L_{ν−1} − L_{ν+1} = (2ν/x) L_ν + (x/2)^ν/(√π Γ(ν+3/2)) (DLMF 11.4.24), at a
+/// pole of Γ: the last term vanishes. The orders use both routes of L.
+#[test]
+fn modified_recurrence_at_large_negative_order() {
+    let nu = -200.5;
+    for x in [100.0, 150.0, 260.0] {
+        let lhs = struve_l(nu - 1.0, x) - struve_l(nu + 1.0, x);
+        close(lhs, 2.0 * nu / x * struve_l(nu, x), 1e-12);
+    }
+}
+
+/// Values beyond the range of f64 are infinite, not NaN, also far out.
+#[test]
+fn overflow_is_infinite() {
+    assert_eq!(struve_h(10_000.0, 10_000.0), f64::INFINITY);
+    assert_eq!(struve_h(-10_000.0, 630.0), f64::NEG_INFINITY);
+    assert_eq!(struve_l(-10_000.0, 2_500.0), f64::NEG_INFINITY);
+    for nu in [-300.7, -3.0, 0.0, 300.7] {
+        assert_eq!(struve_l(nu, 1e6), f64::INFINITY);
+        assert_eq!(struve_l(nu, 1e300), f64::INFINITY);
+    }
 }
 
 #[test]

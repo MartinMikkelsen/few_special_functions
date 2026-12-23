@@ -284,6 +284,22 @@ fn struve_functions() {
     report.finish();
 }
 
+/// Large orders of both signs. Where the reference is infinite or below the
+/// smallest `f64`, `Check` requires the same value.
+#[test]
+fn struve_functions_of_large_order() {
+    let table = table!("struve_large_order");
+    let inputs = &["nu", "x"];
+    let mut report = Report::default();
+    Check::new(&table, "H_nu(x)", inputs, "h", 2e-11).run(&mut report, |row| {
+        struve::struve_h(row.get("nu"), row.get("x"))
+    });
+    Check::new(&table, "L_nu(x)", inputs, "l", 2e-11).run(&mut report, |row| {
+        struve::struve_l(row.get("nu"), row.get("x"))
+    });
+    report.finish();
+}
+
 /// Mathieu functions are checked on the scale of their absolute error (see the
 /// `mathieu` module documentation): characteristic values relative to
 /// `max(|a|, m², |q|, 1)`, functions and derivatives relative to

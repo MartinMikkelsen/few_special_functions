@@ -6,6 +6,9 @@
 //! - the power series 11.2.1 and 11.2.2, summed as long as the cancellation
 //!   they suffer (estimated from their largest term) keeps the result within
 //!   `16 ε`; `L_ν` has positive terms for `ν > −3/2` and never cancels;
+//! - for `ν < −3/2`, where the first terms of `L_ν` alternate,
+//!   `L_ν(x) = I_{−ν}(x) − 2(x/2)^ν/(√π Γ(ν+1/2)) ∫₀^∞ (1+t²)^{ν−1/2} sin(xt) dt`
+//!   (11.5.6), with the integral on a contour through its saddle point;
 //! - for larger `x`, `H_ν(x) = Y_ν(x) + I_ν(x)` (11.5.2), with
 //!   `I_ν(x) = 2(x/2)^ν/(√π Γ(ν+1/2)) ∫₀^∞ e^{−xt} (1+t²)^{ν−1/2} dt`, a
 //!   positive, non-oscillatory integral evaluated by adaptive Gauss–Kronrod
@@ -18,15 +21,21 @@
 //! `x ≥ 0` for every real `ν`. For integer `ν`, negative `x` follows from
 //! `H_ν(−x) = (−1)^{ν+1} H_ν(x)` (and the same for `L_ν`); for non-integer `ν`
 //! the functions are complex there and NaN is returned, as in SciPy. At
-//! `x = 0` the value is `0` for `ν > −1`, `2/π` for `ν = −1`, and NaN below.
+//! `x = 0` the value is the limit from the right: `0` for `ν > −1`, `2/π` for
+//! `ν = −1`, and below that `±∞` with the sign of `Γ(ν + 3/2)`, except `0` at
+//! `ν = −3/2, −5/2, …`, where the functions are Bessel functions of order
+//! `−ν`. Results outside the range of `f64` are `±∞` or `0`.
 //!
 //! # Accuracy
 //!
 //! The prefactor `(x/2)^{ν+1}/Γ(ν+3/2)` is formed as `exp` of a sum of
 //! logarithms, so the relative error grows with their size, about
-//! `|ν ln(x/ν)| ε`. Against the mpmath table in `tests/reference/struve.tsv`
+//! `|ν ln(x/ν)| ε`. Next to a zero of `H_ν`, and of `L_ν` for `ν < −3/2`, the
+//! error is absolute. Against the mpmath table in `tests/reference/struve.tsv`
 //! the median relative error is `1e-15`, the maximum `6.6e-14` for `|ν| ≤ 50`
 //! and `3.7e-13` at `ν = 300` (SciPy 1.18.1: `3.0e-13` on the same points).
+//! For `100 < |ν| ≤ 10000` (`tests/reference/struve_large_order.tsv`) the
+//! maximum is `1.4e-11`.
 //!
 //! # Iteration cap and tolerance
 //!
@@ -61,40 +70,163 @@ fn is_nonpositive_integer(z: f64) -> bool {
     z <= 0.0 && z == z.round()
 }
 
+/// `sign · exp(log)`: a value that may lie outside the range of `f64`.
+#[derive(Clone, Copy)]
+struct Scaled {
+    sign: f64,
+    log: f64,
+}
+
+impl Scaled {
+    fn new(sign: f64, value: f64, log_factor: f64) -> Self {
+        Self {
+            sign: sign * value.signum(),
+            log: value.abs().ln() + log_factor,
+        }
+    }
+
+    fn value(self) -> f64 {
+        self.sign * self.log.exp()
+    }
+
+    /// `self + other`, and the estimated relative error of the sum when each
+    /// operand has the relative error `ε`.
+    fn add(self, other: Self) -> (Self, f64) {
+        let top = self.log.max(other.log);
+        if top == f64::NEG_INFINITY {
+            return (self, 0.0);
+        }
+        let a = self.sign * (self.log - top).exp();
+        let b = other.sign * (other.log - top).exp();
+        let sum = a + b;
+        let error = f64::EPSILON * (a.abs() + b.abs()) / sum.abs();
+        (Self::new(1.0, sum, top), error)
+    }
+}
+
+/// Sums `Σ_i t_i` with `t_0 = 1` and `t_{i+1} = ratio(i) t_i`, rescaled so
+/// that no partial sum overflows. Stops at a term below `ε/4` of the sum once
+/// `settled(i)` holds. Returns the sum as (value, logarithm of its scale) and
+/// the largest term relative to the sum.
+fn ratio_series(
+    ratio: impl Fn(f64) -> f64,
+    settled: impl Fn(f64) -> bool,
+) -> Result<(f64, f64, f64), SpecialError> {
+    const BIG: f64 = 1e250;
+    let (mut term, mut sum, mut largest) = (1.0_f64, 1.0_f64, 1.0_f64);
+    let mut log_scale = 0.0;
+    let cap = iteration_cap(MAX_TERMS);
+    for i in 0..cap {
+        let i = i as f64;
+        term *= ratio(i);
+        sum += term;
+        largest = largest.max(term.abs());
+        if term.abs() <= 0.25 * f64::EPSILON * sum.abs() && settled(i) {
+            return Ok((sum, log_scale, largest / sum.abs()));
+        }
+        if largest > BIG {
+            term /= BIG;
+            sum /= BIG;
+            largest /= BIG;
+            log_scale += BIG.ln();
+        }
+    }
+    Err(SpecialError::no_convergence(FAMILY, cap))
+}
+
 /// `Σ_{k≥k₀} s^k (x/2)^{2k+ν+1} / (Γ(k+3/2) Γ(k+ν+3/2))`, `s = −1` for `H`,
 /// `+1` for `L`, with an estimate of its relative rounding error.
 /// `k₀` skips the leading terms where `1/Γ(k+ν+3/2) = 0`.
 fn series(nu: f64, x: f64, sign: f64) -> Result<(f64, f64), SpecialError> {
     let shift = nu + 1.5;
     let k0 = if is_nonpositive_integer(shift) {
-        (1.0 - shift) as usize
+        1.0 - shift
     } else {
-        0
+        0.0
     };
-    let k0f = k0 as f64;
     let half_x = 0.5 * x;
-    let (lg1, s1) = log_gamma_signed(k0f + 1.5);
-    let (lg2, s2) = log_gamma_signed(k0f + shift);
-    let log_first = (2.0 * k0f + nu + 1.0) * half_x.ln() - lg1 - lg2;
-    let first_sign = s1 * s2 * if k0 % 2 == 1 { sign } else { 1.0 };
-    // Sum the terms relative to the first one, then scale.
+    let (lg1, s1) = log_gamma_signed(k0 + 1.5);
+    let (lg2, s2) = log_gamma_signed(k0 + shift);
+    let log_first = (2.0 * k0 + nu + 1.0) * half_x.ln() - lg1 - lg2;
+    let first_sign = s1 * s2 * if k0.rem_euclid(2.0) == 1.0 { sign } else { 1.0 };
+    // Sum the terms relative to the first one, then scale. Below the pole of
+    // Γ at k = −shift the terms can shrink and then grow again.
     let q = half_x * half_x;
-    let mut term = 1.0_f64;
-    let mut sum = 1.0_f64;
-    let mut largest = 1.0_f64;
-    let cap = iteration_cap(MAX_TERMS);
-    for i in 0..cap {
-        let k = k0f + i as f64;
-        term *= sign * q / ((k + 1.5) * (k + shift));
-        sum += term;
-        largest = largest.max(term.abs());
-        if term.abs() <= 0.25 * f64::EPSILON * sum.abs() && k + 1.5 > half_x {
-            let value = first_sign * sum.signum() * (log_first + sum.abs().ln()).exp();
-            let error = 2.0 * f64::EPSILON * largest / sum.abs();
-            return Ok((value, error));
-        }
+    let (sum, log_scale, largest) = ratio_series(
+        |i| sign * q / ((k0 + i + 1.5) * (k0 + i + shift)),
+        |i| k0 + i + 1.5 > half_x && k0 + i + shift > 0.0,
+    )?;
+    let value = Scaled::new(first_sign, sum, log_first + log_scale).value();
+    Ok((value, 2.0 * f64::EPSILON * largest))
+}
+
+/// `I_n(x) = Σ (x/2)^{2k+n} / (k! Γ(k+n+1))` (DLMF 10.25.2), `n ≥ 0`.
+fn bessel_i(n: f64, x: f64) -> Result<Scaled, SpecialError> {
+    let half_x = 0.5 * x;
+    let q = half_x * half_x;
+    let (sum, log_scale, _) =
+        ratio_series(|i| q / ((i + 1.0) * (i + 1.0 + n)), |i| i + 1.0 > half_x)?;
+    let log_first = n * half_x.ln() - log_gamma_signed(n + 1.0).0;
+    Ok(Scaled::new(1.0, sum, log_first + log_scale))
+}
+
+/// `L_ν(x) = I_{−ν}(x) − 2(x/2)^ν/(√π Γ(ν+1/2)) S` for `ν < −3/2`, with
+/// `S = ∫₀^∞ (1+t²)^{−a} sin(xt) dt`, `a = 1/2 − ν` (DLMF 11.5.6), and an
+/// estimate of its relative rounding error.
+///
+/// `S = Im ∫ e^{ixt} (1+t²)^{−a} dt` is taken from 0 up the imaginary axis to
+/// the saddle point `iσ`, `σ = x/(a + √(a²+x²)) < 1`, and then parallel to the
+/// real axis. The first part is a positive integral of a decreasing function;
+/// on the second the phase starts with a cubic term, so it is a small
+/// correction. `S` itself does not cancel, unlike the integral over real `t`.
+fn l_from_bessel_i(nu: f64, x: f64) -> Result<(f64, f64), SpecialError> {
+    let a = 0.5 - nu;
+    let sigma = x / (a + a.hypot(x));
+    let on_axis = |v: f64| (-x * v - a * (-v * v).ln_1p()).exp();
+    // The integrand falls from 1 at least as fast as exp(−xv/2).
+    let near = sigma.min(4.0 / x);
+    let far = sigma.min(90.0 / x);
+    let mut integral = integrate(
+        on_axis,
+        0.0,
+        near,
+        f64::EPSILON * near,
+        MAX_INTERVALS,
+        FAMILY,
+    )?;
+    if far > near {
+        let tolerance = f64::EPSILON * near;
+        integral += integrate(on_axis, near, far, tolerance, MAX_INTERVALS, FAMILY)?;
     }
-    Err(SpecialError::no_convergence(FAMILY, cap))
+    // t = u + iσ: 1 + t² = d + u² + 2iσu with d = 1 − σ².
+    let d = (1.0 - sigma) * (1.0 + sigma);
+    let at_saddle = on_axis(sigma);
+    let log_modulus = |u: f64| {
+        let w = u * u / d;
+        -0.5 * a * (w * (2.0 + w) + 4.0 * sigma * sigma * w / d).ln_1p()
+    };
+    let mut upper = (d / a).sqrt();
+    while log_modulus(upper) > -45.0 {
+        upper *= 1.5;
+    }
+    if at_saddle * upper > 0.25 * f64::EPSILON * integral {
+        integral += at_saddle
+            * integrate(
+                |u| {
+                    let phase = x * u - a * (2.0 * sigma * u).atan2(d + u * u);
+                    log_modulus(u).exp() * phase.sin()
+                },
+                0.0,
+                upper,
+                f64::EPSILON * integral / at_saddle,
+                MAX_INTERVALS,
+                FAMILY,
+            )?;
+    }
+    let (lg, sg) = log_gamma_signed(nu + 0.5);
+    let log_prefactor = 2f64.ln() + nu * (0.5 * x).ln() - 0.5 * PI.ln() - lg;
+    let (value, error) = bessel_i(-nu, x)?.add(Scaled::new(-sg, integral, log_prefactor));
+    Ok((value.value(), 8.0 * error))
 }
 
 /// `I_ν(x) = H_ν(x) − Y_ν(x)` by DLMF 11.5.2, for `x > 0`.
@@ -104,7 +236,7 @@ fn h_minus_y(nu: f64, x: f64) -> Result<f64, SpecialError> {
     }
     // With s = x t: I = 2(x/2)^ν/(√π Γ(ν+1/2) x) ∫₀^∞ e^{−s} (1 + s²/x²)^{ν−1/2} ds.
     // The exponent of the integrand is scaled by its maximum m.
-    let exponent = |s: f64| -s + (nu - 0.5) * (s / x).mul_add(s / x, 1.0).ln();
+    let exponent = |s: f64| -s + (nu - 0.5) * ((s / x) * (s / x)).ln_1p();
     let s_peak = if nu > 0.5 && nu - 0.5 > x {
         // d/ds: −1 + (ν − 1/2) 2s / (x² + s²) = 0 at the larger root.
         let a = nu - 0.5;
@@ -153,13 +285,15 @@ fn integer_parity(nu: f64, x: f64) -> Option<f64> {
     })
 }
 
+/// The limit for `x → 0+`, from the first non-vanishing term of the series,
+/// `(x/2)^{ν+1} / (Γ(3/2) Γ(ν+3/2))` unless `ν + 3/2` is a pole of `Γ`.
 fn at_zero(nu: f64) -> f64 {
-    if nu > -1.0 {
+    if nu > -1.0 || is_nonpositive_integer(nu + 1.5) {
         0.0
     } else if nu == -1.0 {
         2.0 / PI
     } else {
-        f64::NAN
+        log_gamma_signed(nu + 1.5).1 * f64::INFINITY
     }
 }
 
@@ -208,7 +342,7 @@ pub fn struve_h_checked(nu: f64, x: f64) -> Result<f64, SpecialError> {
     let mut best = (f64::NAN, f64::INFINITY);
     if x <= 40.0_f64.max(nu) || x * x <= 8.0 * (nu + 1.5).max(0.0) {
         let (value, error) = series(nu, x, -1.0)?;
-        if error <= 16.0 * f64::EPSILON || !value.is_finite() {
+        if error <= 16.0 * f64::EPSILON || (value.is_infinite() && error < 0.01) {
             return Ok(parity * value);
         }
         best = (value, error);
@@ -216,6 +350,8 @@ pub fn struve_h_checked(nu: f64, x: f64) -> Result<f64, SpecialError> {
     let (_, y) = bessel_jy(nu, x)?;
     // For large ν the quadrature may not reach ε; 11.5.1 then takes over.
     match h_minus_y(nu, x) {
+        // I overflows and Y does not: x is beyond the region where they cancel.
+        Ok(i) if nu > 0.0 && i.is_infinite() && y.is_finite() => return Ok(parity * i),
         Ok(i) => {
             let value = y + i;
             let error = 8.0 * f64::EPSILON * (y.abs() + i.abs()) / value.abs();
@@ -228,6 +364,16 @@ pub fn struve_h_checked(nu: f64, x: f64) -> Result<f64, SpecialError> {
     }
     if best.1 > 16.0 * f64::EPSILON && nu > 0.5 {
         return Ok(parity * finite_integral(nu, x)?);
+    }
+    let settled = best.1 <= 16.0 * f64::EPSILON; // false for NaN
+    if x <= -nu && x > 40.0 && !settled {
+        // Y and I overflow or cancel; the first −ν terms of the series have
+        // one sign. (Where Y + I works it is preferred: the prefactor of the
+        // series carries the error of its logarithm.)
+        let (value, error) = series(nu, x, -1.0)?;
+        if error < best.1 {
+            best = (value, error);
+        }
     }
     Ok(parity * best.0)
 }
@@ -304,8 +450,26 @@ pub fn struve_l_checked(nu: f64, x: f64) -> Result<f64, SpecialError> {
     if x.is_infinite() {
         return Ok(parity * f64::INFINITY);
     }
-    let (value, _) = series(nu, x, 1.0)?;
-    Ok(parity * value)
+    if x > 1e4 && x > 2.0 * nu.abs() {
+        // L_ν ~ I_|ν|, far beyond the range of f64 (and of the term cap).
+        return Ok(parity * f64::INFINITY);
+    }
+    if nu >= -1.5 || is_nonpositive_integer(nu + 0.5) {
+        // All terms are positive.
+        return Ok(parity * series(nu, x, 1.0)?.0);
+    }
+    // The first terms alternate. Take the route with the smaller estimated error.
+    let first = series(nu, x, 1.0)?;
+    if first.1 <= 16.0 * f64::EPSILON {
+        return Ok(parity * first.0);
+    }
+    let second = l_from_bessel_i(nu, x)?;
+    Ok(parity
+        * if second.1 < first.1 {
+            second.0
+        } else {
+            first.0
+        })
 }
 
 /// Modified Struve function `L_ν(x)` of real order and argument.

@@ -319,6 +319,8 @@ fn jy_nonnegative(nu: f64, x: f64) -> Result<(f64, f64), SpecialError> {
         y = y_next;
         order += 1.0;
         if !y.is_finite() {
+            // |Y| grows with the order from here on: Y_ν = −∞ too.
+            y_previous = y;
             break;
         }
     }
