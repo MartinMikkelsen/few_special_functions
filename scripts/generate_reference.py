@@ -585,17 +585,20 @@ def coulomb_tables() -> None:
 
 def coulomb_low_order_tables() -> None:
     """F and G for -1 < ell < 0, mostly close to ell = -1."""
+    points = [(ell, eta, rho) for ell in [-1 + 1e-14, -1 + 1e-12, -1 + 1e-8, -1 + 1e-6, -0.999, -0.9, -0.6, -0.2]
+              for eta in [-3.0, -0.5, 0.0, 1e-9, 0.5, 4.0] for rho in [0.05, 0.7, 2.0, 11.0, 60.0]]
+    # Two consecutive Taylor coefficients of the solutions vanish at ell = -1/2, eta = 1/2.
+    points += [(-0.5 + d, 0.5 + e, rho) for d, e in ((0, 0), (1e-12, 0), (0, 1e-12), (1e-6, 0), (0, -1e-6))
+               for rho in (0.05, 0.2, 0.4, 0.6)]
     rows = []
-    for ell in [-1 + 1e-14, -1 + 1e-12, -1 + 1e-8, -1 + 1e-6, -0.999, -0.9, -0.6, -0.2]:
-        for eta in [-3.0, -0.5, 0.0, 1e-9, 0.5, 4.0]:
-            for rho in [0.05, 0.7, 2.0, 11.0, 60.0]:
-                l, e, r = mpf(ell), mpf(eta), mpf(rho)
-                f = mpmath.coulombf(l, e, r)
-                g = mpmath.coulombg(l, e, r)
-                df = mpmath.diff(lambda t: mpmath.coulombf(l, e, t), r)
-                dg = mpmath.diff(lambda t: mpmath.coulombg(l, e, t), r)
-                agree(df * g - f * dg, mpf(1), f"Wronskian F,G({ell}, {eta}, {rho})", rel=mpf(10) ** -20)
-                rows.append([fmt_float(ell), fmt_float(eta), fmt_float(rho), fmt(f), fmt(g)])
+    for ell, eta, rho in points:
+        l, e, r = mpf(ell), mpf(eta), mpf(rho)
+        f = mpmath.coulombf(l, e, r)
+        g = mpmath.coulombg(l, e, r)
+        df = mpmath.diff(lambda t: mpmath.coulombf(l, e, t), r)
+        dg = mpmath.diff(lambda t: mpmath.coulombg(l, e, t), r)
+        agree(df * g - f * dg, mpf(1), f"Wronskian F,G({ell}, {eta}, {rho})", rel=mpf(10) ** -20)
+        rows.append([fmt_float(ell), fmt_float(eta), fmt_float(rho), fmt(f), fmt(g)])
     write("coulomb_low_order", "F_l(eta, rho), G_l(eta, rho) (DLMF 33.2) for -1 < l < 0",
           ["ell", "eta", "rho", "f", "g"], rows)
 

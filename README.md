@@ -147,7 +147,7 @@ function, its error on the same points is shown for comparison.
 | `whittaker_w`, `d_whittaker_w` | same | 4.4e-13 | — |
 | `whittaker_m_complex`, `whittaker_w_complex` | 6 points | 4.7e-14 | — |
 | `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ ∈ {0, 0.5, 1, 2, 5, 10, 20}, η ∈ [−50, 50], ρ ∈ [1e-3, 1e3] | 3.6e-13 | — |
-| `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ + 1 ∈ {1e-14, 1e-12, 1e-8, 1e-6, 1e-3, 0.1, 0.4, 0.8}, η ∈ {−3, −0.5, 0, 1e-9, 0.5, 4}, ρ ∈ [0.05, 60]; not valid at ℓ = −1/2, η = 1/2, ρ < 1/2, where the error reaches 2e-2 ([#27](https://github.com/MartinMikkelsen/few_special_functions/issues/27)) | 1.5e-13 | — |
+| `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ + 1 ∈ {1e-14, 1e-12, 1e-8, 1e-6, 1e-3, 0.1, 0.4, 0.8}, η ∈ {−3, −0.5, 0, 1e-9, 0.5, 4}, ρ ∈ [0.05, 60], and ℓ = −1/2, η = 1/2, ρ ∈ [0.05, 0.6] | 1.5e-13 | — |
 | `coulomb::h_plus_complex`, `h_minus_complex`, `g_complex` | ℓ ∈ {0, 0.5, 1, 1 + 1e-9, 2, 5, 0.4 + 0.2i}, complex η, \|η\| ≤ 5, complex ρ, \|ρ\| ∈ [0.01, 40] | 7.2e-14 | — |
 | `coulomb::normalization` | ℓ ∈ [0, 5], η ∈ [−5, 10] | 6.2e-14 | — |
 | `mathieu_a`, `mathieu_b` (error / max(\|a\|, m², \|q\|)) | m ∈ [0, 25], q ∈ [−1000, 1000] | 6.7e-16 | 0.50 (m = 25, q = 250) |
