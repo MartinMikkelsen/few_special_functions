@@ -17,8 +17,9 @@
 //! | Continued fraction of `Q(a, x)` | two depths agree to `4 ε` | depth 2²⁴ |
 //!
 //! Reaching a cap gives [`SpecialError::NoConvergence`] from the `*_checked`
-//! functions and NaN from the others. The asymptotic series of `erfc` and of
-//! `e^{−x} I_n(x)` are truncated at their smallest term.
+//! functions and NaN from the others. The asymptotic series of `erfc`
+//! is truncated at its smallest term; the expansion of `I_n(x)` for `x > 700` has
+//! five terms.
 
 use std::f64::consts::{LN_2, PI};
 use std::num::NonZeroU32;
@@ -69,27 +70,55 @@ fn erfc_real(x: f64) -> Result<f64, SpecialError> {
     }
 }
 
-/// Scaled modified Bessel function exp(−x) · I_n(x) for integer n ≥ 0 by the
-/// asymptotic expansion for large x, 1/√(2πx) · (1 − (4n²−1)/(8x) + …).
-fn bessel_i_scaled_asymptotic(n: usize, x: f64) -> f64 {
-    let n2 = (n as f64).powi(2);
-    let inv_8x = 1.0 / (8.0 * x);
-    let mut sum = 1.0;
-    let mut term = 1.0;
-    let mut min_norm = f64::INFINITY;
-    for k in 1_usize..=30 {
-        let num = 4.0 * n2 - ((2 * k - 1) as f64).powi(2);
-        term *= -num * inv_8x / k as f64;
-        if term.abs() > min_norm {
-            break;
-        }
-        min_norm = term.abs();
-        sum += term;
-        if term.abs() < 1e-16 {
-            break;
-        }
-    }
-    sum / (2.0 * PI * x).sqrt()
+/// ln(√(2πr) · exp(−x) · I_n(x)), r = √(n² + x²), for integer n ≥ 0 and x > 700
+/// by the expansion that is uniform in n (DLMF 10.41.3):
+///
+/// exp(−x) · I_n(x) = exp(r − x − n·asinh(n/x)) / √(2πr) · Σ_k U_k(n/r) / n^k.
+///
+/// U_k(p) = p^k·q_k(p²) with |q_k| < 0.6 for k ≤ 6, so the k-th term is
+/// q_k(n²/r²) / r^k and five of them reach full precision for every n when
+/// r > 700. At n = 0 this is the usual large-x series. That series itself is no
+/// use for large n: its terms grow until k ≈ n²/(2x).
+fn log_bessel_i_uniform(n: usize, x: f64) -> f64 {
+    // Coefficients of q_k in ascending powers, over a common denominator.
+    const Q: [(&[f64], f64); 5] = [
+        (&[3.0, -5.0], 24.0),
+        (&[81.0, -462.0, 385.0], 1152.0),
+        (&[30375.0, -369603.0, 765765.0, -425425.0], 414720.0),
+        (
+            &[
+                4465125.0,
+                -94121676.0,
+                349922430.0,
+                -446185740.0,
+                185910725.0,
+            ],
+            39813120.0,
+        ),
+        (
+            &[
+                1519035525.0,
+                -49286948607.0,
+                284499769554.0,
+                -614135872350.0,
+                566098157625.0,
+                -188699385875.0,
+            ],
+            6688604160.0,
+        ),
+    ];
+    let n = n as f64;
+    let r = n.hypot(x);
+    let p2 = (n / r) * (n / r);
+    let correction = Q
+        .iter()
+        .rev()
+        .fold(0.0, |sum, (coefficients, denominator)| {
+            let q = coefficients.iter().rev().fold(0.0, |q, c| q * p2 + c);
+            (sum + q / denominator) / r
+        });
+    // r − x = n²/(r + x)
+    n * (n / (r + x)) - n * (n / x).asinh() + correction.ln_1p()
 }
 
 /// n! (x/2)^{−n} · I_n(x) = Σ_{k=0}^∞ n! (x/2)^{2k} / (k!·(n+k)!), which lies in
@@ -539,13 +568,6 @@ pub fn marcum_q_order_one_checked(a: f64, b: f64) -> Result<f64, SpecialError> {
 ///
 /// Returns NaN unless a > 0 and b ≥ 0.
 ///
-/// # Limitations
-///
-/// For ab > 700 and M above about 50 the result can be wrong without any
-/// indication, because the large-x series used for I_{M−1}(ab) does not reach full
-/// precision there; see
-/// <https://github.com/MartinMikkelsen/few_special_functions/issues/26>.
-///
 /// # Examples
 ///
 /// ```
@@ -587,8 +609,8 @@ pub fn dq_db_checked(m: NonZeroU32, a: f64, b: f64) -> Result<f64, SpecialError>
     let gauss = -(a - b).powi(2) / 2.0;
     if ab > 700.0 {
         // dQ/db = −b · (b/a)^n · exp(−(a−b)²/2) · [exp(−ab)·I_n(ab)]
-        let log_scale = n as f64 * (b.ln() - a.ln()) + gauss;
-        Ok(-b * log_scale.exp() * bessel_i_scaled_asymptotic(n, ab))
+        let log_scale = n as f64 * (b.ln() - a.ln()) + gauss + log_bessel_i_uniform(n, ab);
+        Ok(-b * log_scale.exp() / (2.0 * PI * (n as f64).hypot(ab)).sqrt())
     } else {
         // (b/a)^n · I_n(ab) = (b²/2)^n/n! · S with 1 <= S <= exp(ab), so
         // dQ/db = −b · (b²/2)^n/n! · exp(−(a−b)²/2 − ab) · S.
@@ -723,12 +745,13 @@ mod tests {
         let v = bessel_i_series(0, 1.0).unwrap_or(f64::NAN) * (-1.0_f64).exp();
         assert!((v - 0.46575960759364043).abs() < 1e-15, "got {v}");
         // The two methods agree where dq_db switches between them.
-        for n in [0, 1, 4] {
+        for n in [0, 1, 4, 30, 129] {
             let x = 700.0_f64;
             let log_factor = n as f64 * (x / 2.0).ln() - libm::lgamma(n as f64 + 1.0) - x;
             let series = bessel_i_series(n, x).unwrap_or(f64::NAN) * log_factor.exp();
-            let asymptotic = bessel_i_scaled_asymptotic(n, x);
-            assert!((series - asymptotic).abs() < 1e-12 * asymptotic, "n = {n}");
+            let uniform =
+                log_bessel_i_uniform(n, x).exp() / (2.0 * PI * (n as f64).hypot(x)).sqrt();
+            assert!((series - uniform).abs() < 1e-12 * uniform, "n = {n}");
         }
     }
 
