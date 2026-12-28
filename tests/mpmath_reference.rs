@@ -38,6 +38,10 @@ fn clausen_functions() {
             row.get("theta"),
         )
     });
+
+    let table = table!("cosine_integral");
+    Check::new(&table, "Ci(z)", &["z_re", "z_im"], "value", 1e-14)
+        .run_complex(&mut report, |row| clausen::ci_complex(row.complex("z")));
     report.finish();
 }
 

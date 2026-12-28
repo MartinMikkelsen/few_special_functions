@@ -89,7 +89,8 @@ def complex_cols(value) -> list[str]:
 
 def clausen_tables() -> None:
     thetas = [1e-8, 1e-4, 0.01, 0.1, 0.5, 1.0, 1.25, 2.0, 2.5, 3.0, 3.5, 4.0,
-              5.0, 6.0, 6.2, 7.5, 10.0, 100.0, -0.3, -2.7]
+              5.0, 6.0, 6.2, 7.5, 10.0, 100.0, -0.3, -2.7,
+              1e-15, 9e-15, 1.1e-14, -1e-15, -9e-15, -1.1e-14, -1e-8, -1e-4, -3.5, -6.2, -10.0]
     rows = []
     for n in range(1, 7):
         for theta in thetas:
@@ -101,6 +102,25 @@ def clausen_tables() -> None:
             rows.append([str(n), fmt_float(theta), fmt(value)])
     write("clausen", "Cl_n(theta) = sum_k sin(k theta)/k^n (n even), cos(k theta)/k^n (n odd)",
           ["n", "theta", "value"], rows)
+
+    # Re z >= 0: both halves of the imaginary axis, points next to it, and E1's
+    # switch between its two methods.
+    points = [(re, sign * im) for im in (1e-3, 0.3, 1.0, 1.9, 2.1, 2.5, 5.0, 20.0, 100.0)
+              for sign in (1, -1) for re in (0.0, 1e-12, 0.5)]
+    points += [(re, im) for re in (0.1, 1.0, 3.0, 10.0, 40.0) for im in (0.0, 2.0, -2.0)]
+    rows = []
+    for re, im in points:
+        z = mpc(re, im)
+        with mpmath.workdps(DPS + int(abs(z))):
+            # DLMF 6.6.6, which is analytic for |ph z| < pi.
+            series = mpmath.euler + mpmath.log(z) + mpmath.nsum(
+                lambda k: (-1) ** int(k) * z ** (2 * k) / (2 * k * mpmath.factorial(2 * k)), [1, mpmath.inf],
+                method="direct")
+        value = mpmath.ci(z)
+        agree(value, series, f"Ci({z})", rel=mpf(10) ** -25)
+        rows.append([fmt_float(re), fmt_float(im), *complex_cols(value)])
+    write("cosine_integral", "Ci(z), principal branch (DLMF 6.2.11), Re z >= 0",
+          ["z_re", "z_im", "value_re", "value_im"], rows)
 
 
 # ----------------------------------------------------------------------------
