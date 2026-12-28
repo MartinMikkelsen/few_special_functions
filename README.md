@@ -133,8 +133,8 @@ function, its error on the same points is shown for comparison.
 | `debye_function` | n ∈ [0.5, 4], β ∈ [0.5, 3], x ∈ [1e-3, 30] | 4.8e-16 | — |
 | `dawson` | \|x\| ∈ [1e-10, 1e10] | 9.5e-16 | 8.3e-16 |
 | `voigt` | \|x\| ≤ 10⁶, y ∈ [0, 10³] | 1.2e-15 | 7.2e-15 |
-| `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1e3] | 2.2e-12 | 2.1e-16 |
-| `fresnel_c_complex`, `fresnel_s_complex` | \|z\| ≤ 4.5 | 5.5e-12 | — |
+| `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1e3] | 7.1e-14 | 4.7e-16 |
+| `fresnel_c_complex`, `fresnel_s_complex`, `fresnel_e_complex` | \|z\| ≤ 6.5 | 3.7e-14 | — |
 | `marcum_q` | μ ∈ [0.5, 25], a, b ∈ [0, 30] | 2.9e-14 | 5.5e-14 |
 | `dq_db` | M ∈ {1, 2, 3, 5}, a ∈ [0.1, 10], b ∈ [0.1, 20] | 3.3e-14 | — |
 | `parabolic_cylinder::u`, `du`, `v`, `dv` | a ∈ [−10, 20], x ∈ [−20, 10] | 1.8e-13 | — |
@@ -144,6 +144,7 @@ function, its error on the same points is shown for comparison.
 | `whittaker_w`, `d_whittaker_w` | same | 2.5e-13 | — |
 | `whittaker_m_complex`, `whittaker_w_complex` | 6 points | 4.7e-14 | — |
 | `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ ∈ {0, 0.5, 1, 2, 5, 10, 20}, η ∈ [−50, 50], ρ ∈ [1e-3, 1e3] | 4.7e-13 | — |
+| `coulomb::h_plus_complex`, `h_minus_complex`, `g_complex` | ℓ ∈ {0, 0.5, 1, 1 + 1e-9, 2, 5, 0.4 + 0.2i}, complex η, \|η\| ≤ 5, complex ρ, \|ρ\| ∈ [0.01, 40] | 7.2e-14 | — |
 | `coulomb::normalization` | ℓ ∈ [0, 5], η ∈ [−5, 10] | 6.2e-14 | — |
 | `mathieu_a`, `mathieu_b` (error / max(\|a\|, m², \|q\|)) | m ∈ [0, 25], q ∈ [−1000, 1000] | 6.7e-16 | 0.50 (m = 25, q = 250) |
 | `mathieu_ce`, `mathieu_se` (error / max(\|value\|, 1)) | same, x ∈ [0, 7.5] | 9.5e-15 | 1.9 (m = 25, q = 250) |

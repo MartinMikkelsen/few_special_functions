@@ -17,6 +17,7 @@
 //! | Taylor steps of `G` inside the turning point | two successive terms below `ε/4` | 2 000 terms per step |
 //! | Backward Runge–Kutta integration of real `G` outside Steed's domain | fixed steps | 2 000 000 steps |
 //! | Kummer series `M` of the complex representations | term below `4 ε max(1, \|sum\|)` | 100 000 terms |
+//! | Taylor steps of Tricomi's `U` in the complex `H±` | two successive terms below `ε/4` of the sum | 500 terms per step, 1 000 000 steps |
 //! | Regularized Kummer series `M/Γ(b)` and its parameter derivatives | term below `4 ε max(\|sum\|, ε max \|term\|)` | 100 000 terms |
 //!
 //! Reaching a cap gives [`SpecialError::NoConvergence`] from the `*_checked`
@@ -479,9 +480,8 @@ fn irregular_real(ell: f64, eta: f64, rho: f64) -> Result<f64, SpecialError> {
     }
 
     // At the starting radius the Poincaré series is far into its stable
-    // regime for ordinary f64 parameters. Integrating the real ODE backward
-    // avoids the removable singularity of the Tricomi connection formula at
-    // every integer b = 2ℓ+2.
+    // regime for ordinary f64 parameters. The real ODE is integrated backward
+    // from there.
     let mut position = rho.max(20.0 + 3.0 * (ell.abs() + eta.abs()));
     let (mut value, mut derivative) = h_plus_asymptotic_real(ell, eta, position);
     let mut steps = 0_usize;

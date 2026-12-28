@@ -9,15 +9,16 @@
 //! <https://github.com/mofrehzaghloul/Fresnel_Integrals> (MIT license; the
 //! notice is in `LICENSES/Fresnel_Integrals-MIT.txt`). The complex error
 //! function, which the Julia code takes from SpecialFunctions.jl, is written
-//! for this crate from its power series and asymptotic expansion (DLMF 7.6.1
-//! and 7.12.1).
+//! for this crate from its power series, continued fraction and asymptotic
+//! expansion (DLMF 7.6.1, 7.9.1 and 7.12.1).
 //!
 //! # Iteration caps and tolerances
 //!
-//! The power series of C and S (used for `|z|² <= 6.9`) stops when a term
+//! The power series of C and S (used for `|z|² <= 2`) stops when a term
 //! falls below `4 ε max(1, |C|, |S|)`, with a cap of 10 000 terms; the power
-//! series of erf (used for `|z| < 4`) stops when a term falls below `1e-17` of
-//! the sum, with a cap of 80 terms. Reaching a cap gives
+//! series of erf stops when a term falls below `1e-17` of the sum, with a cap of
+//! 300 terms; the continued fraction of erfc stops when a step changes it by
+//! less than `2 ε`, with a cap of 2 000 terms. Reaching a cap gives
 //! [`SpecialError::NoConvergence`] from the `*_checked` functions and NaN from
 //! the others. The asymptotic series are truncated at their smallest term.
 
@@ -30,7 +31,12 @@ const FAMILY: &str = "fresnel";
 /// Cap on the terms of the power series of C and S.
 const MAX_FRESNEL_TERMS: usize = 10_000;
 /// Cap on the terms of the power series of erf.
-const MAX_ERF_TERMS: usize = 80;
+const MAX_ERF_TERMS: usize = 300;
+/// Cap on the terms of the continued fraction of erfc.
+const MAX_ERFC_FRACTION_TERMS: usize = 2_000;
+/// Largest `|z|²` for the power series of C and S. Their terms grow like
+/// `exp(π|z|²/2)`, so a larger bound loses digits to cancellation.
+const SERIES_MAX_NORM_SQR: f64 = 2.0;
 const NAN: Complex<f64> = Complex {
     re: f64::NAN,
     im: f64::NAN,
@@ -38,17 +44,52 @@ const NAN: Complex<f64> = Complex {
 
 /// Complex error function erf(z).
 ///
-/// Uses the Taylor series for |z| < 4 and the asymptotic expansion of
-/// erfc(z) = 1 - erf(z) for |z| ≥ 4.
+/// With erf(-z) = -erf(z) applied so that Re z ≥ 0:
+///
+/// - |z| ≥ 6.5: 1 - erfc(z) by the asymptotic expansion of erfc, whose
+///   smallest term is about exp(-|z|²) and here below `ε`;
+/// - Re z ≤ 1: the Taylor series. Its terms reach exp(|z|²) while erf(z) is of
+///   order max(1, |exp(-z²)|), so up to exp(2 (Re z)²) is lost to cancellation;
+/// - otherwise: 1 - erfc(z) by the continued fraction of erfc, which converges
+///   for Re z > 0, more slowly as Re z decreases.
 fn cerf(z: Complex<f64>) -> Result<Complex<f64>, SpecialError> {
     if z.re < 0.0 {
         return Ok(-cerf(-z)?);
     }
-    if z.norm() < 4.0 {
+    if z.norm() >= 6.5 {
+        Ok(1.0 - cerfc_asymptotic(z))
+    } else if z.re <= 1.0 {
         cerf_series(z)
     } else {
-        Ok(Complex::new(1.0, 0.0) - cerfc_asymptotic(z))
+        Ok(1.0 - cerfc_continued_fraction(z)?)
     }
+}
+
+/// erfc(z) for Re z > 0 by its continued fraction (DLMF 7.9.1),
+///
+/// ```text
+/// √π exp(z²) erfc(z) = 1/(z + (1/2)/(z + (2/2)/(z + (3/2)/(z + …)))),
+/// ```
+///
+/// evaluated by the modified Lentz algorithm.
+fn cerfc_continued_fraction(z: Complex<f64>) -> Result<Complex<f64>, SpecialError> {
+    let mut denominator = z;
+    let mut c = z;
+    let mut d = Complex::new(0.0, 0.0);
+    let max_terms = iteration_cap(MAX_ERFC_FRACTION_TERMS);
+    for n in 1..=max_terms {
+        let numerator = n as f64 / 2.0;
+        // Re z > 0 keeps the real parts of c and 1/d positive, so neither
+        // vanishes.
+        d = (z + numerator * d).inv();
+        c = z + numerator / c;
+        let delta = c * d;
+        denominator *= delta;
+        if (delta - 1.0).norm() <= 2.0 * f64::EPSILON {
+            return Ok((-z * z).exp() / (PI.sqrt() * denominator));
+        }
+    }
+    Err(SpecialError::no_convergence(FAMILY, max_terms))
 }
 
 fn fresnel_series(z: Complex<f64>) -> Result<(Complex<f64>, Complex<f64>), SpecialError> {
@@ -113,7 +154,7 @@ fn fresnel_real_pair(x: f64) -> Result<(f64, f64), SpecialError> {
         return Ok((x, x));
     }
     let ax = x.abs();
-    let (c, s) = if ax * ax <= 6.9 {
+    let (c, s) = if ax * ax <= SERIES_MAX_NORM_SQR {
         let (c, s) = fresnel_series(Complex::new(ax, 0.0))?;
         (c.re, s.re)
     } else {
@@ -218,8 +259,8 @@ pub fn fresnel(x: f64) -> (f64, f64, Complex<f64>) {
 ///
 /// # Errors
 ///
-/// [`SpecialError::NoConvergence`] if a power series reaches its cap (see the
-/// module documentation).
+/// [`SpecialError::NoConvergence`] if a power series or the continued fraction
+/// reaches its cap (see the module documentation).
 ///
 /// # Examples
 ///
@@ -299,7 +340,7 @@ pub fn fresnel_complex_checked(
 
     let scale = PI.sqrt() / 2.0;
     let e = Complex::new(0.5, 0.5) * cerf(Complex::new(scale, -scale) * z)?;
-    let (c, s) = if z.norm_sqr() <= 6.9 {
+    let (c, s) = if z.norm_sqr() <= SERIES_MAX_NORM_SQR {
         fresnel_series(z)?
     } else {
         let e_minus = Complex::new(0.5, -0.5) * cerf(Complex::new(scale, scale) * z)?;
@@ -455,7 +496,7 @@ mod tests {
     fn iteration_caps_report_no_convergence() {
         let expected = Some(SpecialError::no_convergence(FAMILY, 1));
         crate::error::with_iteration_cap(1, || {
-            // x = 1 takes the Fresnel series and x = 2 the erf series.
+            // x = 1 takes the Fresnel series and x = 2 the continued fraction.
             for x in [1.0, 2.0] {
                 assert_eq!(fresnel_checked(x).err(), expected, "x = {x}");
                 assert!(fresnel_c(x).is_nan() && fresnel_s(x).is_nan(), "x = {x}");
