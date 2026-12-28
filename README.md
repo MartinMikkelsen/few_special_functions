@@ -130,7 +130,7 @@ function, its error on the same points is shown for comparison.
 | `clausen` | n = 1..6, θ ∈ [−2.7, 100] | 1.1e-14 | — |
 | `fermi_dirac_integral`, `_norm` | j ∈ [−0.5, 10], x ∈ [−50, 10⁴] | 8.1e-15 | — |
 | `bose_einstein_integral`, `_norm` | k ∈ [−4.5, 4.5], η ∈ [−50, 0] | 1.1e-15 | — |
-| `debye_function` | n ∈ [0.5, 4], β ∈ [0.5, 3], x ∈ [1e-3, 30] | 4.8e-16 | — |
+| `debye_function` | n ∈ [0.25, 4], β ∈ [0.23, 3], β ≤ n + 1 − 1e-12, x ∈ [1e-3, 40] | 1.4e-15 | — |
 | `dawson` | \|x\| ∈ [1e-10, 1e10] | 9.5e-16 | 8.3e-16 |
 | `voigt` | \|x\| ≤ 10⁶, y ∈ [0, 10³] | 1.2e-15 | 7.2e-15 |
 | `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1e3] | 7.1e-14 | 4.7e-16 |
@@ -139,9 +139,9 @@ function, its error on the same points is shown for comparison.
 | `dq_db` | M ∈ {1, 2, 3, 5}, a ∈ [0.1, 10], b ∈ [0.1, 20] | 3.3e-14 | — |
 | `parabolic_cylinder::u`, `du`, `v`, `dv` | a ∈ [−10, 20], x ∈ [−20, 10] | 1.8e-13 | — |
 | `parabolic_cylinder::w`, `dw` | a ∈ [−3, 3], x ∈ [−4, 4] | 4.6e-11 | — |
-| `parabolic_cylinder_d`, `d_parabolic_cylinder_d` | ν ∈ [−3.5, 5], x ∈ [−5, 10] | 7.6e-15 | 5.8e-12 |
+| `parabolic_cylinder_d`, `d_parabolic_cylinder_d` | ν ∈ [−3.5, 5], x ∈ [−5, 10] | 7.6e-15 | 1.0e-10 |
 | `whittaker_m`, `d_whittaker_m` | κ ∈ [−5, 5], μ ∈ [−1.3, 3.5], z ∈ [0.01, 1000] | 2.9e-13 | — |
-| `whittaker_w`, `d_whittaker_w` | same | 2.5e-13 | — |
+| `whittaker_w`, `d_whittaker_w` | same | 4.4e-13 | — |
 | `whittaker_m_complex`, `whittaker_w_complex` | 6 points | 4.7e-14 | — |
 | `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ ∈ {0, 0.5, 1, 2, 5, 10, 20}, η ∈ [−50, 50], ρ ∈ [1e-3, 1e3] | 4.7e-13 | — |
 | `coulomb::h_plus_complex`, `h_minus_complex`, `g_complex` | ℓ ∈ {0, 0.5, 1, 1 + 1e-9, 2, 5, 0.4 + 0.2i}, complex η, \|η\| ≤ 5, complex ρ, \|ρ\| ∈ [0.01, 40] | 7.2e-14 | — |
@@ -150,6 +150,7 @@ function, its error on the same points is shown for comparison.
 | `mathieu_ce`, `mathieu_se` (error / max(\|value\|, 1)) | same, x ∈ [0, 7.5] | 9.5e-15 | 1.9 (m = 25, q = 250) |
 | `mathieu_ce_derivative`, `mathieu_se_derivative` (error / max(\|value\|, m)) | same | 2.4e-14 | 1.3 |
 | `struve_h`, `struve_l` | ν ∈ [−2.5, 50], x ∈ [1e-3, 1e3] | 6.6e-14 | 3.0e-13 |
+| `struve_h` | ν ∈ [0.51, 1.25], x ∈ [1, 150] | 5.6e-14 | 1.0e-15 |
 | `struve_h`, `struve_l` | ν ∈ {120, 300}, x ∈ [30, 200] | 3.7e-13 | 3.0e-13 |
 | `jahnke_emden::lambda`, `lambda_derivative` | ν ∈ [−2.5, 200], \|x\| ∈ [1e-8, 1e5] | 1.4e-13 | 9.6e-13 (NaN at x = 1e5) |
 | `coulomb::phase`, `coulomb::aux_g` | the 61 points of `phi_dot` | 2.2e-14 | — |

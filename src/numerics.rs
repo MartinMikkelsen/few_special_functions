@@ -698,9 +698,12 @@ fn gauss_kronrod_15(function: &impl Fn(f64) -> f64, lower: f64, upper: f64) -> (
     (kronrod, (kronrod - gauss).abs())
 }
 
-/// `∫ function` over `[lower, upper]` by adaptive 15-point Gauss–Kronrod
-/// quadrature to an absolute `tolerance`, with the error budget halved on each
-/// bisection and a floor of `32 ε |estimate|` per subinterval. Visiting more
+/// `∫ function` over `[lower, upper]` by globally adaptive 15-point
+/// Gauss–Kronrod quadrature: the subinterval with the largest error estimate
+/// is bisected until the estimates add up to at most
+/// `max(tolerance, 32 ε |integral|)`. Only the sum is bounded, so subintervals
+/// next to an algebraic endpoint singularity, whose relative error does not
+/// fall under bisection, are accepted once they no longer matter. Visiting more
 /// than `max_intervals` subintervals reports [`SpecialError::NoConvergence`]
 /// for `family`.
 pub(crate) fn integrate(
@@ -720,25 +723,86 @@ pub(crate) fn integrate(
     }
     let max_intervals = iteration_cap(max_intervals);
 
-    let mut total = 0.0;
-    let mut intervals = vec![(lower, upper, tolerance)];
-    let mut visited = 0;
-    while let Some((left, right, local_tolerance)) = intervals.pop() {
-        visited += 1;
+    // (left, right, estimate, error)
+    let panel = |left: f64, right: f64| {
+        let (estimate, error) = gauss_kronrod_15(&function, left, right);
+        let midpoint = 0.5 * (left + right);
+        // An interval that cannot be bisected is as good as it gets.
+        let splittable = left < midpoint && midpoint < right;
+        (left, right, estimate, if splittable { error } else { 0.0 })
+    };
+    let mut panels = vec![panel(lower, upper)];
+    let mut visited = 1;
+    loop {
+        let (mut total, mut total_error, mut worst) = (0.0, 0.0, 0);
+        for (index, &(_, _, estimate, error)) in panels.iter().enumerate() {
+            total += estimate;
+            total_error += error;
+            if error.total_cmp(&panels[worst].3).is_gt() {
+                worst = index;
+            }
+        }
+        if total_error <= tolerance.max(32.0 * f64::EPSILON * f64::abs(total)) {
+            return Ok(total);
+        }
+        visited += 2;
         if visited > max_intervals {
             return Err(SpecialError::no_convergence(family, max_intervals));
         }
-        let (estimate, error) = gauss_kronrod_15(&function, left, right);
-        let roundoff_floor = 32.0 * f64::EPSILON * estimate.abs();
-        if error <= local_tolerance.max(roundoff_floor) || left == (left + right) * 0.5 {
-            total += estimate;
-        } else {
-            let midpoint = 0.5 * (left + right);
-            intervals.push((midpoint, right, 0.5 * local_tolerance));
-            intervals.push((left, midpoint, 0.5 * local_tolerance));
-        }
+        let (left, right, ..) = panels[worst];
+        let midpoint = 0.5 * (left + right);
+        panels[worst] = panel(left, midpoint);
+        panels.push(panel(midpoint, right));
     }
-    Ok(total)
+}
+
+/// `a ∫₀^upper t^{a−1} exp(h(t)) dt` for `0 < a ≤ 1` and a smooth `h` with
+/// `h(0) = 0`, to about the relative `tolerance`.
+///
+/// The singular part is integrated exactly: with `c = min(split, upper)`,
+///
+/// ```text
+/// c^a + a ∫₀^c t^{a−1} (exp(h(t)) − 1) dt + a ∫_c^upper t^{a−1} exp(h(t)) dt.
+/// ```
+///
+/// This stays accurate as `a → 0`, where the integral tends to 1. The
+/// substitution `t = v^{1/a}` does not: it moves all variation of `h` into a
+/// layer of width `a` in `v`, underflows, and amplifies the rounding of `v` by
+/// `1/a`. `|h|` should be of order one or less on `[0, split]`, so that the
+/// first two terms do not cancel.
+pub(crate) fn integrate_power_singularity(
+    a: f64,
+    h: impl Fn(f64) -> f64,
+    split: f64,
+    upper: f64,
+    tolerance: f64,
+    max_intervals: usize,
+    family: &'static str,
+) -> Result<f64, SpecialError> {
+    let c = split.min(upper);
+    let singular = c.powf(a);
+    // t = c w⁴ leaves w^{4a+3} at the end point.
+    let head = integrate(
+        |w| {
+            let w2 = w * w;
+            4.0 * w.powf(4.0 * a - 1.0) * h(c * w2 * w2).exp_m1()
+        },
+        0.0,
+        1.0,
+        tolerance,
+        max_intervals,
+        family,
+    )?;
+    // t = c e^y
+    let tail = integrate(
+        |y| (a * y + h(c * y.exp())).exp(),
+        0.0,
+        (upper / c).ln(),
+        tolerance,
+        max_intervals,
+        family,
+    )?;
+    Ok(singular * (1.0 + a * (head + tail)))
 }
 
 #[cfg(test)]
@@ -1025,6 +1089,17 @@ mod tests {
         let polynomial = integrate(|x| x * x, 0.0, 1.0, 1e-14, 1000, "test").unwrap();
         assert!((polynomial - 1.0 / 3.0).abs() < 2e-14);
 
+        // An end-point singularity with the tolerance at rounding level.
+        for power in [0.01, 0.25, 0.5] {
+            let value = integrate(|x| x.powf(power), 0.0, 1.0, f64::EPSILON, 2000, "test").unwrap();
+            assert!((value * (1.0 + power) - 1.0).abs() < 1e-15);
+        }
+        // a ∫₀^∞ t^{a−1} e^{−t} dt = Γ(1 + a)
+        for a in [1.0, 0.5, 1e-3, 1e-12, 1e-300] {
+            let value =
+                integrate_power_singularity(a, |t| -t, 1.0, 60.0, 1e-15, 2000, "test").unwrap();
+            assert!((value / libm::tgamma(1.0 + a) - 1.0).abs() < 1e-15);
+        }
         let peaked = integrate(|x| x.sqrt(), 0.0, 1.0, 1e-13, 4000, "test").unwrap();
         assert!((peaked - 2.0 / 3.0).abs() < 2e-13);
     }

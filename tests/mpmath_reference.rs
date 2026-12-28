@@ -307,6 +307,19 @@ fn struve_functions() {
     report.finish();
 }
 
+/// Orders around (1/2, 1], where the quadrature meets an end-point singularity.
+#[test]
+fn struve_functions_of_low_order() {
+    let table = table!("struve_low_order");
+    let mut report = Report::default();
+    Check::new(&table, "H_nu(x)", &["nu", "x"], "h", 5e-13)
+        .parity("scipy_h")
+        .run(&mut report, |row| {
+            struve::struve_h(row.get("nu"), row.get("x"))
+        });
+    report.finish();
+}
+
 /// Large orders of both signs. Where the reference is infinite or below the
 /// smallest `f64`, `Check` requires the same value.
 #[test]

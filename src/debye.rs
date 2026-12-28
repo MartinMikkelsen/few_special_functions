@@ -8,12 +8,13 @@
 //!
 //! The integral is evaluated by adaptive Gauss–Kronrod quadrature to a
 //! relative tolerance `max(tol, 8 ε)` (`tol = 1e-35` unless given), with at
-//! most 2000 subintervals unless given. Reaching the cap gives
-//! [`SpecialError::NoConvergence`] from the `*_checked` functions and NaN from
-//! the others.
+//! most 2000 subintervals unless given. For β > n the singular power
+//! `t^{n−β}` is integrated exactly and the rest in two parts, each with this
+//! cap. Reaching the cap gives [`SpecialError::NoConvergence`] from the
+//! `*_checked` functions and NaN from the others.
 
 use crate::SpecialError;
-use crate::numerics::integrate;
+use crate::numerics::{integrate, integrate_power_singularity};
 use std::num::NonZeroUsize;
 
 const FAMILY: &str = "debye";
@@ -197,49 +198,86 @@ fn positive_argument(
     tol: f64,
     max_subintervals: usize,
 ) -> Result<f64, SpecialError> {
-    let q = n + 1.0 - beta;
-    let m = q.min(1.0);
-    let scale = x.min((n / beta).max(1.0));
-    let upper = (1.0 / (1.0 + scale / x)).powf(m);
-    let integrand = |v: f64| {
-        if v == 0.0 {
-            return if q == m { 1.0 } else { 0.0 };
-        }
-        let s = v.powf(1.0 / m);
-        let ratio = s / (1.0 - s);
-        let t = scale * ratio;
-        if t.is_infinite() {
-            return 0.0;
-        }
-        let log_bose = if t == 0.0 {
+    // q = n + 1 − β with the rounding error of n + 1 added back: for β next to
+    // n + 1 the result is proportional to 1/q.
+    let sum = n + 1.0;
+    let rounding = if n > 1.0 {
+        1.0 - (sum - n)
+    } else {
+        n - (sum - 1.0)
+    };
+    let q = (sum - beta) + rounding;
+    if q <= 0.0 {
+        return Ok(f64::NAN); // β >= n + 1 before rounding: the integral diverges
+    }
+    let relative_tolerance = tol.max(8.0 * f64::EPSILON);
+    // ln (t / (eᵗ − 1))
+    let log_bose = |t: f64| {
+        if t == 0.0 {
             0.0
         } else if t <= 1.0 {
             (t / t.exp_m1()).ln()
         } else {
             t.ln() - t - (-(-t).exp_m1()).ln()
-        };
-        let log_power = if q == m { 0.0 } else { (q - m) * ratio.ln() };
-        (log_power - (m + 1.0) * (-s).ln_1p() + beta * log_bose).exp()
+        }
     };
-    let relative_tolerance = tol.max(8.0 * f64::EPSILON);
-    let integral = integrate(
-        integrand,
-        0.0,
-        upper,
-        relative_tolerance,
-        max_subintervals,
-        FAMILY,
-    )?;
+    if q < 1.0 {
+        // The integrand is t^{q−1} (t/(eᵗ − 1))^β, singular at t = 0. Beyond
+        // `cutoff` it is below 1e-20 of the integral.
+        let mut cutoff = 50.0 / beta;
+        for _ in 0..4 {
+            cutoff = (50.0 + (n + 1.0) * cutoff.max(1.0).ln()) / beta;
+        }
+        let integral = integrate_power_singularity(
+            q,
+            |t| beta * log_bose(t),
+            (1.0 / beta).min(1.0),
+            x.min(cutoff.max(1.0)),
+            relative_tolerance,
+            max_subintervals,
+            FAMILY,
+        )?;
+        let result = n / q * integral * x.powf(-n);
+        if result.is_finite() && result > 0.0 {
+            return Ok(result);
+        }
+        return Ok(((n / q).ln() + integral.ln() - n * x.ln()).exp());
+    }
 
-    let result = (n / m) * integral * scale.powf(1.0 - beta) * (scale / x).powf(n);
+    // t = scale s/(1 − s) maps the range to a finite one.
+    let scale = x.min((n / beta).max(1.0));
+    let upper = 1.0 / (1.0 + scale / x);
+    let integrand = |s: f64| {
+        if s == 0.0 {
+            return if q == 1.0 { 1.0 } else { 0.0 };
+        }
+        let ratio = s / (1.0 - s);
+        let t = scale * ratio;
+        if t.is_infinite() {
+            return 0.0;
+        }
+        let log_power = if q == 1.0 {
+            0.0
+        } else {
+            (q - 1.0) * ratio.ln()
+        };
+        (log_power - 2.0 * (-s).ln_1p() + beta * log_bose(t)).exp()
+    };
+    let quadrature =
+        |tolerance: f64| integrate(integrand, 0.0, upper, tolerance, max_subintervals, FAMILY);
+    let mut integral = quadrature(relative_tolerance)?;
+    // `integrate` takes an absolute tolerance. For large n the integral is small,
+    // and its narrow peak may be missed at first.
+    if integral < 0.1 {
+        integral = quadrature(relative_tolerance * integral)?;
+    }
+
+    let result = n * integral * scale.powf(1.0 - beta) * (scale / x).powf(n);
     if result.is_finite() && result > 0.0 {
         return Ok(result);
     }
 
-    Ok(
-        ((n / m).ln() + (1.0 - beta) * scale.ln() + n * (scale.ln() - x.ln()) + integral.ln())
-            .exp(),
-    )
+    Ok((n.ln() + (1.0 - beta) * scale.ln() + n * (scale.ln() - x.ln()) + integral.ln()).exp())
 }
 
 #[cfg(test)]
