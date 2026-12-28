@@ -15,6 +15,7 @@ use few_special_functions::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
     mathieu, parabolic_cylinder as pcf, struve, voigt, whittaker,
 };
+use num_complex::Complex64;
 use reference::{Check, Report, Table};
 
 /// A function of two or three real arguments, as listed in the check tables below.
@@ -105,20 +106,23 @@ fn fresnel_integrals() {
     let table = table!("fresnel");
     let inputs = &["x"];
     let mut report = Report::default();
-    Check::new(&table, "C(x)", inputs, "c", 1e-11)
+    Check::new(&table, "C(x)", inputs, "c", 2e-13)
         .parity("scipy_c")
         .run(&mut report, |row| fresnel::fresnel_c(row.get("x")));
-    Check::new(&table, "S(x)", inputs, "s", 5e-13)
+    Check::new(&table, "S(x)", inputs, "s", 2e-14)
         .parity("scipy_s")
         .run(&mut report, |row| fresnel::fresnel_s(row.get("x")));
 
     let table = table!("fresnel_complex");
     let inputs = &["z_re", "z_im"];
-    Check::new(&table, "C(z)", inputs, "c", 1e-11).run_complex(&mut report, |row| {
+    Check::new(&table, "C(z)", inputs, "c", 5e-14).run_complex(&mut report, |row| {
         fresnel::fresnel_c_complex(row.complex("z"))
     });
-    Check::new(&table, "S(z)", inputs, "s", 1e-11).run_complex(&mut report, |row| {
+    Check::new(&table, "S(z)", inputs, "s", 5e-14).run_complex(&mut report, |row| {
         fresnel::fresnel_s_complex(row.complex("z"))
+    });
+    Check::new(&table, "E(z)", inputs, "e", 5e-14).run_complex(&mut report, |row| {
+        fresnel::fresnel_e_complex(row.complex("z"))
     });
     report.finish();
 }
@@ -261,6 +265,25 @@ fn coulomb_wave_functions() {
     for (quantity, expected, function) in cases {
         Check::new(&table, quantity, inputs, expected, 1e-12).run(&mut report, |row| {
             function(row.get("ell"), row.get("eta"), row.get("rho"))
+        });
+    }
+    report.finish();
+}
+
+#[test]
+fn coulomb_wave_functions_of_complex_arguments() {
+    type Complex3 = fn(Complex64, Complex64, Complex64) -> Complex64;
+    let table = table!("coulomb_complex");
+    let inputs = &["ell_re", "ell_im", "eta_re", "eta_im", "rho_re", "rho_im"];
+    let mut report = Report::default();
+    let cases: [(&str, &str, Complex3); 3] = [
+        ("H+ (complex)", "h_plus", coulomb::h_plus_complex),
+        ("H- (complex)", "h_minus", coulomb::h_minus_complex),
+        ("G (complex)", "g", coulomb::g_complex),
+    ];
+    for (quantity, expected, function) in cases {
+        Check::new(&table, quantity, inputs, expected, 2e-13).run_complex(&mut report, |row| {
+            function(row.complex("ell"), row.complex("eta"), row.complex("rho"))
         });
     }
     report.finish();

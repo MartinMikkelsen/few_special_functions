@@ -224,7 +224,9 @@ def voigt_tables() -> None:
 
 
 def fresnel_tables() -> None:
-    xs = [1e-6, 0.01, 0.1, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 5.0, 10.0, 30.0, 100.0, 1e3, -0.7, -4.2]
+    xs = [1e-6, 0.01, 0.1, 0.5, 1.0, 1.4, 1.42, 1.5, 2.0, 2.5, 2.6, 2.63, 2.8, 3.0, 3.1, 3.19, 3.2, 3.3,
+          3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4.0, 4.1, 4.5, 4.99, 5.0, 5.2, 5.7, 5.8, 5.9, 10.0, 30.0, 100.0,
+          1e3, -0.7, -3.2, -4.2]
     rows = []
     for x in xs:
         xx = mpf(x)
@@ -238,13 +240,21 @@ def fresnel_tables() -> None:
           ["x", "c", "s", "scipy_c", "scipy_s"], rows)
 
     zs = [(0.5, 0.5), (1.0, 1.0), (2.0, -1.0), (-1.5, 0.3), (3.0, 0.1), (0.1, 2.0), (4.0, 2.0), (-0.2, -0.7)]
+    for radius in (1.3, 1.5, 2.2, 2.7, 3.1, 3.2, 3.6, 4.1, 5.1, 5.3, 6.5):
+        for degrees in (2, 20, 40, 45, 50, 70, 88, 110, 200, 290, 340):
+            angle = math.radians(degrees)
+            zs.append((radius * math.cos(angle), radius * math.sin(angle)))
     rows = []
     for re, im in zs:
         z = mpc(re, im)
-        rows.append([fmt_float(re), fmt_float(im), *complex_cols(mpmath.fresnelc(z)),
-                     *complex_cols(mpmath.fresnels(z))])
-    write("fresnel_complex", "C(z), S(z) on the principal branch (entire functions)",
-          ["z_re", "z_im", "c_re", "c_im", "s_re", "s_im"], rows)
+        c, s = mpmath.fresnelc(z), mpmath.fresnels(z)
+        e = c + 1j * s
+        # DLMF 7.5.8
+        agree(e, (1 + 1j) / mpf(2) * mpmath.erf(mpmath.sqrt(mpmath.pi) / 2 * (1 - 1j) * z), f"E({z})",
+              rel=mpf(10) ** -25)
+        rows.append([fmt_float(re), fmt_float(im), *complex_cols(c), *complex_cols(s), *complex_cols(e)])
+    write("fresnel_complex", "C(z), S(z) and E(z) = C(z) + i S(z) (entire functions)",
+          ["z_re", "z_im", "c_re", "c_im", "s_re", "s_im", "e_re", "e_im"], rows)
 
 
 # ----------------------------------------------------------------------------
@@ -468,6 +478,40 @@ def coulomb_tables() -> None:
             rows.append([fmt_float(ell), fmt_float(eta), fmt(mpmath.coulombc(mpf(ell), mpf(eta)))])
     write("coulomb_normalization", "C_l(eta) = 2^l exp(-pi eta/2) |Gamma(l+1+i eta)| / Gamma(2l+2)",
           ["ell", "eta", "value"], rows)
+
+
+def coulomb_h(ell, eta, rho, sign):
+    """H+ (sign = 1) or H- (sign = -1) from DLMF 33.2.7, with W written as Tricomi's U."""
+    lg = mpmath.loggamma
+    sigma = (lg(ell + 1 + 1j * eta) - lg(ell + 1 - 1j * eta)) / 2j
+    a, b, z = ell + 1 + sign * 1j * eta, 2 * ell + 2, -sign * 2j * rho
+    phase = mpmath.exp(-sign * 1j * mpmath.pi * ell / 2 + mpmath.pi * eta / 2 + sign * 1j * sigma)
+    return phase * mpmath.exp(-z / 2) * z ** (ell + 1) * mpmath.hyperu(a, b, z)
+
+
+def coulomb_complex_tables() -> None:
+    ells = [0.0, 0.5, 1.0, 1.0 + 1e-9, 2.0, 5.0, complex(0.4, 0.2)]
+    etas = [0.0, complex(0.5, 0.1), 0.5, -1.2, 0.7, complex(-3.0, 0.5), 5.0]
+    rhos = [complex(0.01, 0.002), complex(0.5, -0.1), 2.0, complex(2.0, 0.3), complex(5.0, -0.4),
+            complex(3.0, 0.5), complex(1.0, 4.0), complex(12.0, 1.0), complex(12.0, -6.0), 40.0]
+    rows = []
+    for ell in ells:
+        for eta in etas:
+            for rho in rhos:
+                l, e, r = mpmath.mpmathify(ell), mpmath.mpmathify(eta), mpmath.mpmathify(rho)
+                f, g = mpmath.coulombf(l, e, r), mpmath.coulombg(l, e, r)
+                waves = [coulomb_h(l, e, r, 1), coulomb_h(l, e, r, -1)]
+                what = f"({ell}, {eta}, {rho})"
+                scale = max(abs(f), abs(g))
+                for wave, sign in zip(waves, (1, -1)):
+                    agree(wave, g + sign * 1j * f, f"H{sign:+d}{what}", rel=mpf(10) ** -25,
+                          absolute=mpf(10) ** -30 * scale)
+                rows.append([fmt_float(part) for v in (ell, eta, rho)
+                             for part in (complex(v).real, complex(v).imag)]
+                            + [col for v in (f, g, *waves) for col in complex_cols(v)])
+    write("coulomb_complex", "F_l, G_l and H+-_l = G +- i F at complex arguments (DLMF 33.2)",
+          [f"{name}_{part}" for name in ("ell", "eta", "rho", "f", "g", "h_plus", "h_minus")
+           for part in ("re", "im")], rows)
 
 
 def coulomb_phi(ell, eta, rho):
@@ -857,6 +901,7 @@ TABLES = {
     "parabolic_cylinder": parabolic_cylinder_tables,
     "whittaker": whittaker_tables,
     "coulomb": coulomb_tables,
+    "coulomb_complex": coulomb_complex_tables,
     "coulomb_auxiliary": coulomb_auxiliary_tables,
     "mathieu": mathieu_tables,
     "struve": struve_tables,

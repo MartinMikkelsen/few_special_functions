@@ -6,8 +6,10 @@
 //!   nine-coefficient set, and the reflection formula (DLMF section 5.5);
 //! - digamma: recurrence and reflection (DLMF section 5.5) and the asymptotic
 //!   expansion (DLMF section 5.11);
-//! - Kummer `M`, regularized `M` and Tricomi `U`: the power series, Kummer's
-//!   transformation and the connection formula for `U` (DLMF section 13.2);
+//! - Kummer `M` and regularized `M`: the power series and Kummer's
+//!   transformation (DLMF section 13.2);
+//! - Tricomi `U`: the large-`z` expansion (DLMF section 13.7) and Taylor-series
+//!   integration of Kummer's equation (DLMF 13.2.1);
 //! - Riemann zeta for real `s`: Euler–Maclaurin summation (DLMF section 25.2)
 //!   and the functional equation (DLMF section 25.4);
 //! - upper incomplete gamma: DLMF 8.7.1 and 8.9.2;
@@ -331,40 +333,210 @@ pub(crate) fn kummer_m_regularized_with_parameter_derivatives(
     Err(SpecialError::no_convergence(family, max_terms))
 }
 
-/// Tricomi's function `U(a, b, z)` from Kummer's function (DLMF 13.2.42).
+/// Terms of the large-`z` expansion of `U` tried before a larger `|z|`.
+const MAX_TRICOMI_ASYMPTOTIC_TERMS: usize = 1000;
+/// Cap on the Taylor steps of [`tricomi_u`].
+const MAX_TRICOMI_STEPS: usize = 1_000_000;
+/// Cap on the terms of one Taylor step of [`tricomi_u`].
+const MAX_TRICOMI_TAYLOR_TERMS: usize = 500;
+
+fn is_nonpositive_integer(z: Complex64) -> bool {
+    z.im == 0.0 && z.re <= 0.0 && z.re == z.re.round()
+}
+
+/// `U(a, b, z)` and `z dU/dz` from the expansion in `1/z` (DLMF 13.7.3), or
+/// `None` unless its terms decrease steadily to below `ε/16` of the sum.
 ///
-/// The connection formula divides by `sin(πb)`, so its relative error grows
-/// like `ε / |sin(πb)|`. Where `|sin(πb)| < 1e-7` it is replaced by the mean
-/// of the values at `b ± 1e-5`, whose relative error is of order `1e-10`.
-/// Arguments that are not finite give NaN.
+/// The expansion is a finite sum, exact for every `z`, when `a` or
+/// `a − b + 1` is a nonpositive integer.
+fn tricomi_u_asymptotic(
+    a: Complex64,
+    b: Complex64,
+    z: Complex64,
+) -> Option<(Complex64, Complex64)> {
+    let a_conjugate = a - b + 1.0;
+    let terminating = is_nonpositive_integer(a) || is_nonpositive_integer(a_conjugate);
+    let mut term = Complex64::new(1.0, 0.0);
+    let mut sum = term;
+    let mut derivative_sum = Complex64::new(0.0, 0.0);
+    for n in 1..=MAX_TRICOMI_ASYMPTOTIC_TERMS {
+        let previous = (n - 1) as f64;
+        let next = -term * (a + previous) * (a_conjugate + previous) / (n as f64 * z);
+        if !terminating && next.norm() > term.norm() {
+            return None;
+        }
+        sum += next;
+        derivative_sum -= n as f64 * next;
+        term = next;
+        let converged = if terminating {
+            term == Complex64::new(0.0, 0.0)
+        } else {
+            term.norm() <= f64::EPSILON * sum.norm() / 16.0
+        };
+        if converged {
+            let power = z.powc(-a);
+            return Some((power * sum, power * (derivative_sum - a * sum)));
+        }
+    }
+    None
+}
+
+/// Advances a solution of Kummer's equation `z w″ + (b − z) w′ − a w = 0`
+/// from `z` to `z (1 + ratio)` by its Taylor series at `z`. The solution is given
+/// and returned as `(w, z w′)`, which overflows no earlier than `w` itself as
+/// `z → 0`. A result that overflows is returned as it is.
+fn advance_kummer_equation(
+    (a, b): (Complex64, Complex64),
+    z: Complex64,
+    ratio: Complex64,
+    (value, scaled_derivative): (Complex64, Complex64),
+    family: &'static str,
+) -> Result<(Complex64, Complex64), SpecialError> {
+    // `current` and `next` are w⁽ⁿ⁾ stepⁿ/n! for consecutive n.
+    let step = ratio * z;
+    let mut current = value;
+    let mut next = scaled_derivative * ratio;
+    let mut sum = current + next;
+    let mut derivative_sum = next;
+    let mut small_terms = 0;
+    for n in 0..MAX_TRICOMI_TAYLOR_TERMS {
+        let n = n as f64;
+        let following = ratio * ((n + a) * step * current - (n + 1.0) * (n + b - z) * next)
+            / ((n + 1.0) * (n + 2.0));
+        (current, next) = (next, following);
+        sum += next;
+        let derivative_term = (n + 2.0) * next;
+        derivative_sum += derivative_term;
+        if !all_finite(&[sum, derivative_sum]) {
+            return Ok((sum, derivative_sum));
+        }
+        if next.norm() <= f64::EPSILON / 4.0 * sum.norm()
+            && derivative_term.norm() <= f64::EPSILON / 4.0 * derivative_sum.norm()
+        {
+            small_terms += 1;
+            if small_terms == 2 {
+                return Ok((sum, derivative_sum * (1.0 + ratio) / ratio));
+            }
+        } else {
+            small_terms = 0;
+        }
+    }
+    Err(SpecialError::no_convergence(
+        family,
+        MAX_TRICOMI_TAYLOR_TERMS,
+    ))
+}
+
+/// The argument of the ray along which [`tricomi_u`] integrates inward.
+///
+/// At large `|z|` the second solution of Kummer's equation relative to `U` is
+/// `e^z z^(2a−b)`. With `L` the logarithm of its modulus, an error made at a
+/// point `p` of the path is amplified by `exp(L(z) − L(p))`, relative to `U`,
+/// by the time the path reaches `z`. Of the ray through `z` (or, for
+/// `Re z < 0`, the nearer half of the imaginary axis), the positive real axis
+/// and the ray halfway between, this picks the one with the least
+/// amplification from its two ends, and the first of these in a tie.
+fn tricomi_u_ray(a: Complex64, b: Complex64, z: Complex64) -> f64 {
+    let power = 2.0 * a - b;
+    let log_ratio =
+        |radius: f64, angle: f64| radius * angle.cos() + power.re * radius.ln() - power.im * angle;
+    // The expansion starts at a radius of about 40 or more, and the form of
+    // the second solution above does not hold for |z| below about 1.
+    let inner = z.norm().max(1.0);
+    let outer = inner.max(40.0);
+    let target = log_ratio(inner, z.arg());
+    let nearest = z.arg().clamp(-PI / 2.0, PI / 2.0);
+    let mut best = (f64::NEG_INFINITY, nearest);
+    for ray in [nearest, 0.0, nearest / 2.0] {
+        let least = log_ratio(outer, ray).min(log_ratio(inner, ray)).min(target);
+        if least > best.0 {
+            best = (least, ray);
+        }
+    }
+    best.1
+}
+
+/// Tricomi's function `U(a, b, z)` on the principal branch.
+///
+/// Where the large-`z` expansion does not reach double precision at `z`, it is
+/// evaluated farther out and Kummer's equation is integrated to `z` in Taylor
+/// steps. Unlike the connection formula with `M` (DLMF 13.2.42), this is
+/// regular at integer `b`.
+///
+/// The path runs inward along a ray in `Re z ≥ 0` to radius `|z|` and then
+/// along the arc to `z`; [`tricomi_u_ray`] chooses the ray. Near `z = 0`, `U`
+/// is the dominant solution if `Re b ≥ 1`, which
+/// `U(a, b, z) = z^(1−b) U(a − b + 1, 2 − b, z)` (DLMF 13.2.40) ensures.
+///
+/// Arguments that are not finite, and `z = 0`, give NaN. Reaching the cap on
+/// steps or on terms reports [`SpecialError::NoConvergence`] for `family`.
 pub(crate) fn tricomi_u(
     a: Complex64,
     b: Complex64,
     z: Complex64,
     family: &'static str,
 ) -> Result<Complex64, SpecialError> {
-    if !all_finite(&[a, b, z]) {
+    if !all_finite(&[a, b, z]) || z == Complex64::new(0.0, 0.0) {
         return Ok(COMPLEX_NAN);
     }
-    let sin_pi_b = (Complex64::new(PI, 0.0) * b).sin();
-    if sin_pi_b.norm() < 1e-7 {
-        let step = Complex64::new(1e-5, 0.0);
-        return Ok(0.5 * (tricomi_u(a, b - step, z, family)? + tricomi_u(a, b + step, z, family)?));
+    if b.re < 1.0 {
+        return Ok(z.powc(1.0 - b) * tricomi_u(a - b + 1.0, 2.0 - b, z, family)?);
+    }
+    if let Some((value, _)) = tricomi_u_asymptotic(a, b, z) {
+        return Ok(value);
     }
 
-    Ok(Complex64::new(PI, 0.0) / sin_pi_b
-        * (kummer_m(a, b, z, family)?
-            * reciprocal_gamma(Complex64::new(1.0, 0.0) + a - b)
-            * reciprocal_gamma(b)
-            - z.powc(Complex64::new(1.0, 0.0) - b)
-                * kummer_m(
-                    Complex64::new(1.0, 0.0) + a - b,
-                    Complex64::new(2.0, 0.0) - b,
-                    z,
-                    family,
-                )?
-                * reciprocal_gamma(a)
-                * reciprocal_gamma(Complex64::new(2.0, 0.0) - b)))
+    let max_steps = iteration_cap(MAX_TRICOMI_STEPS);
+    let radius = z.norm();
+    let ray = tricomi_u_ray(a, b, z);
+    let direction = if ray == z.arg() {
+        z / radius
+    } else {
+        Complex64::from_polar(1.0, ray)
+    };
+    let mut position = radius.max(16.0);
+    let mut solution = loop {
+        position *= 1.25;
+        // No step is longer than 1, so a start beyond this needs too many.
+        if position - radius > max_steps as f64 {
+            return Err(SpecialError::no_convergence(family, max_steps));
+        }
+        if let Some(start) = tricomi_u_asymptotic(a, b, position * direction) {
+            break start;
+        }
+    };
+
+    // The Taylor series converges for steps shorter than |z|; the parameters
+    // in the denominator keep its terms from growing before they decrease.
+    let longest_step = |position: f64| (position / (4.0 + a.norm() + b.norm())).min(1.0);
+    let mut steps = 0_usize;
+    while position > radius {
+        if steps == max_steps {
+            return Err(SpecialError::no_convergence(family, max_steps));
+        }
+        let next = (position - longest_step(position)).max(radius);
+        solution = advance_kummer_equation(
+            (a, b),
+            position * direction,
+            Complex64::new((next - position) / position, 0.0),
+            solution,
+            family,
+        )?;
+        position = next;
+        steps += 1;
+    }
+
+    let angle = z.arg() - ray;
+    let arc_steps = (angle.abs() * radius / longest_step(radius)).ceil();
+    if arc_steps > (max_steps - steps) as f64 {
+        return Err(SpecialError::no_convergence(family, max_steps));
+    }
+    let ratio = Complex64::from_polar(1.0, angle / arc_steps) - 1.0;
+    for index in 0..arc_steps as usize {
+        let from = Complex64::from_polar(radius, ray + angle * index as f64 / arc_steps);
+        solution = advance_kummer_equation((a, b), from, ratio, solution, family)?;
+    }
+    Ok(solution.0)
 }
 
 /// Riemann zeta function for real `s`; NaN at the pole `s = 1`.
@@ -573,6 +745,101 @@ pub(crate) fn integrate(
 mod tests {
     use super::*;
     use num_complex::Complex64;
+
+    /// Reference values from mpmath's `hyperu` at 50 digits: integer and
+    /// nearly integer `b`, `Re b < 1`, a terminating series, `Re z < 0` on both
+    /// sides of the branch cut, `Re(2a − b) < 0`, large `|Im a|` and tiny `z`.
+    #[test]
+    fn tricomi_u_matches_mpmath() {
+        let cases = [
+            (
+                Complex64::new(-0.7, 0.0),
+                Complex64::new(2.6, 0.0),
+                Complex64::new(-0.0054, -0.0032),
+                Complex64::new(358.33859053501794, 581.1660250815247),
+            ),
+            (
+                Complex64::new(1.0, 0.5),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(0.0, 2.0),
+                Complex64::new(-0.43868344046165947, -0.827743744919722),
+            ),
+            (
+                Complex64::new(2.0, -1.2),
+                Complex64::new(4.0, 0.0),
+                Complex64::new(-0.8, 10.0),
+                Complex64::new(0.0009742530552545204, -0.0012726163981307693),
+            ),
+            (
+                Complex64::new(1.0, 0.5),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(-6.0, 0.5),
+                Complex64::new(-0.5303415672360742, 0.4771136005706582),
+            ),
+            (
+                Complex64::new(1.0, 0.5),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(-6.0, -0.5),
+                Complex64::new(-0.021824790397940257, 0.02594507753841542),
+            ),
+            (
+                Complex64::new(1.0, 0.5),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(-3.0, 0.0),
+                Complex64::new(-1.2349103013867548, 0.5255070248569536),
+            ),
+            (
+                Complex64::new(-2.0, 0.0),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(0.3, 1.0),
+                Complex64::new(3.29, -5.4),
+            ),
+            (
+                Complex64::new(0.4, 0.3),
+                Complex64::new(-1.0, 0.0),
+                Complex64::new(1.0, -2.0),
+                Complex64::new(0.4942239381083225, -0.08448627956507987),
+            ),
+            (
+                Complex64::new(0.4, 0.3),
+                Complex64::new(-0.7, 0.0),
+                Complex64::new(-1.0, -2.0),
+                Complex64::new(0.4911416927583825, 0.10386502090558061),
+            ),
+            (
+                Complex64::new(1.0, 30.0),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(0.0, -1.0),
+                Complex64::new(-1416874048341660.0, -790469193955474.8),
+            ),
+            (
+                Complex64::new(1.0, 0.5),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(1e-200, 0.0),
+                Complex64::new(1.1745238476189008e+200, 2.9248267420674363e+199),
+            ),
+            (
+                Complex64::new(1.5, 0.0),
+                Complex64::new(3.000000001, 0.0),
+                Complex64::new(4.0, 3.0),
+                Complex64::new(0.05109118376593872, -0.08581717448926317),
+            ),
+            (
+                Complex64::new(2.0, 0.0),
+                Complex64::new(3.0, 0.0),
+                Complex64::new(0.0, 80.0),
+                Complex64::new(-0.00015625, 0.0),
+            ),
+        ];
+        for (a, b, z, expected) in cases {
+            let actual = tricomi_u(a, b, z, "test").unwrap_or(COMPLEX_NAN);
+            let error = (actual - expected).norm() / expected.norm();
+            assert!(
+                error < 2e-13,
+                "U({a}, {b}, {z}): got {actual}, expected {expected}"
+            );
+        }
+    }
 
     #[test]
     fn complex_gamma_family_matches_julia() {
