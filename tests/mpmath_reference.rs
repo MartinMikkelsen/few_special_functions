@@ -308,16 +308,35 @@ fn coulomb_normalization_and_auxiliary() {
     Check::new(&table, "aux_g", inputs, "aux_g", 1e-13).run(&mut report, |row| {
         coulomb::aux_g(row.get("ell"), row.get("eta"))
     });
-    // The Kummer series of phi cancels for larger rho: at rho = 5 phi itself is
-    // good to about 6e-11, and phi_dot, psi and i inherit that.
-    Check::new(&table, "phi_dot", inputs, "phi_dot", 2e-10).run_complex(&mut report, |row| {
+    Check::new(&table, "phi_dot", inputs, "phi_dot", 1e-12).run_complex(&mut report, |row| {
         coulomb::phi_dot(row.get("ell"), row.get("eta"), row.get("rho"), None)
     });
-    Check::new(&table, "psi", inputs, "psi", 5e-10).run_complex(&mut report, |row| {
+    Check::new(&table, "psi", inputs, "psi", 1e-12).run_complex(&mut report, |row| {
         coulomb::psi(row.get("ell"), row.get("eta"), row.get("rho"), None)
     });
-    Check::new(&table, "i", inputs, "i", 5e-10).run_complex(&mut report, |row| {
+    Check::new(&table, "i", inputs, "i", 1e-12).run_complex(&mut report, |row| {
         coulomb::i(row.get("ell"), row.get("eta"), row.get("rho"), None)
+    });
+
+    let table = table!("coulomb_large_argument");
+    Check::new(&table, "F (complex)", inputs, "f", 1e-12).run_complex(&mut report, |row| {
+        coulomb::f_complex(
+            row.get("ell").into(),
+            row.get("eta").into(),
+            row.get("rho").into(),
+        )
+    });
+    Check::new(&table, "phi", inputs, "phi", 1e-12).run_complex(&mut report, |row| {
+        coulomb::phi(row.get("ell"), row.get("eta"), row.get("rho"))
+    });
+    Check::new(&table, "phi_dot", inputs, "phi_dot", 1e-11).run_complex(&mut report, |row| {
+        coulomb::phi_dot(row.get("ell"), row.get("eta"), row.get("rho"), None)
+    });
+
+    let table = table!("kummer_regularized");
+    let inputs = &["a_re", "a_im", "b_re", "b_im", "z_re", "z_im"];
+    Check::new(&table, "M/Gamma(b)", inputs, "m", 1e-12).run_complex(&mut report, |row| {
+        coulomb::m_regularized(row.complex("a"), row.complex("b"), row.complex("z"))
     });
 
     let table = table!("coulomb_auxiliary_complex");

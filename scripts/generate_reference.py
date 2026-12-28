@@ -902,6 +902,53 @@ def coulomb_auxiliary_tables() -> None:
           ["ell", "eta_re", "eta_im", "rho_re", "rho_im", "psi_re", "psi_im", "i_re", "i_im"], rows)
 
 
+def coulomb_large_argument_table() -> None:
+    """The functions built on M(a, b, z) where the terms of its power series cancel."""
+    rows = []
+    for ell, eta in ((0.0, 0.5), (0.0, -2.0), (1.0, 2.0), (2.5, 0.7), (6.0, -0.7), (0.0, 12.0)):
+        for rho in (5.0, 10.0, 15.0, 20.0, 30.0, 38.0, 100.0):
+            # The largest term of the series is about e^(2 rho) times the sum.
+            with mp.workdps(DPS + int(rho)):
+                l, e, r = mpf(ell), mpf(eta), mpf(rho)
+                phi = coulomb_phi(l, e, r)
+                f = mpmath.coulombf(l, e, r)
+                norm = mpmath.coulombc(l, e) * mpmath.gamma(2 * l + 2) / mpc(2 * e) ** (l + 1)
+                agree(f, norm * phi, f"F from phi({ell}, {eta}, {rho})", rel=mpf(10) ** -25)
+                phi_dot = coulomb_phi_dot(l, e, r)
+                agree(phi_dot, mpmath.diff(lambda t: coulomb_phi(t, e, r), l), f"phi_dot({ell}, {eta}, {rho})",
+                      rel=mpf(10) ** -15)
+                rows.append([fmt_float(ell), fmt_float(eta), fmt_float(rho), *complex_cols(f),
+                             *complex_cols(phi), *complex_cols(phi_dot)])
+    write("coulomb_large_argument", "F_l(eta, rho), and phi_l and phi_dot_l as in coulomb_auxiliary",
+          ["ell", "eta", "rho", "f_re", "f_im", "phi_re", "phi_im", "phi_dot_re", "phi_dot_im"], rows)
+
+
+def kummer_regularized_table() -> None:
+    rows = []
+    for a, b in ((0.7, 1.5), (2.3, 1.0), (-1.4, 3.0), (complex(1.0, 5.0), 4.0), (0.3, -2.0), (0.6, -1.5), (3.0, 12.0)):
+        for z in (30j, -80j, complex(5.0, 40.0), complex(-20.0, 25.0), complex(2.0, -8.0), 85.0, -85.0, 150j):
+            with mp.workdps(DPS + int(abs(z))):
+                aa, bb, zz = mpmath.mpmathify(a), mpmath.mpmathify(b), mpmath.mpmathify(z)
+                total, term, k = mpc(0), mpc(1), 0
+                while True:
+                    contribution = term * mpmath.rgamma(bb + k)
+                    total += contribution
+                    if k > abs(z) + 10 and abs(contribution) < abs(total) * mpf(10) ** (-DPS):
+                        break
+                    term *= (aa + k) * zz / (k + 1)
+                    k += 1
+                if b in (0.0, -1.0, -2.0):  # DLMF 13.2.5
+                    n = 1 - int(b)
+                    check = mpmath.rf(aa, n) / mpmath.factorial(n) * zz**n * mpmath.hyp1f1(aa + n, n + 1, zz)
+                else:
+                    check = mpmath.hyp1f1(aa, bb, zz) * mpmath.rgamma(bb)
+                agree(total, check, f"M/Gamma({a}, {b}, {z})", rel=mpf(10) ** -25)
+                rows.append([fmt_float(part) for v in (a, b, z) for part in (complex(v).real, complex(v).imag)]
+                            + complex_cols(total))
+    write("kummer_regularized", "M(a, b, z) / Gamma(b) (DLMF 13.2.4)",
+          ["a_re", "a_im", "b_re", "b_im", "z_re", "z_im", "m_re", "m_im"], rows)
+
+
 # ----------------------------------------------------------------------------
 # Struve functions
 
@@ -1225,6 +1272,8 @@ TABLES = {
     "coulomb_low_order": coulomb_low_order_tables,
     "coulomb_complex": coulomb_complex_tables,
     "coulomb_auxiliary": coulomb_auxiliary_tables,
+    "coulomb_large_argument": coulomb_large_argument_table,
+    "kummer_regularized": kummer_regularized_table,
     "mathieu": mathieu_tables,
     "mathieu_initial_bracket": mathieu_initial_bracket_tables,
     "struve": struve_tables,
