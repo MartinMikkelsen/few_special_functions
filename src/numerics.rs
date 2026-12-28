@@ -33,16 +33,22 @@ const LANCZOS_COEFFICIENTS: [f64; 9] = [
 ];
 
 fn sin_pi_complex(z: Complex64) -> Complex64 {
+    sin_pi_offset(z, NO_OFFSET)
+}
+
+/// `sin(π(z + offset))` for an `offset` that may be lost in the sum `z + offset`.
+fn sin_pi_offset(z: Complex64, offset: Complex64) -> Complex64 {
     let nearest = z.re.round();
-    let reduced = z.re - nearest;
+    let reduced = z.re - nearest + offset.re;
+    let im = z.im + offset.im;
     let parity = if nearest.rem_euclid(2.0) == 0.0 {
         1.0
     } else {
         -1.0
     };
     Complex64::new(
-        parity * (PI * reduced).sin() * (PI * z.im).cosh(),
-        parity * (PI * reduced).cos() * (PI * z.im).sinh(),
+        parity * (PI * reduced).sin() * (PI * im).cosh(),
+        parity * (PI * reduced).cos() * (PI * im).sinh(),
     )
 }
 
@@ -112,7 +118,7 @@ const COMPLEX_NAN: Complex64 = Complex64::new(f64::NAN, f64::NAN);
 
 /// Kummer's function `M(a, b, z)` by its power series (DLMF 13.2.2), after
 /// Kummer's transformation (DLMF 13.2.39) when `Re z < 0`. The series stops
-/// when a term falls below `4 ε max(1, |sum|)`; reaching
+/// when a term past the zeros of `Re b + n` falls below `4 ε max(1, |sum|)`; reaching
 /// [`MAX_KUMMER_TERMS`] reports [`SpecialError::NoConvergence`] for `family`.
 /// Arguments that are not finite give NaN.
 pub(crate) fn kummer_m(
@@ -125,13 +131,18 @@ pub(crate) fn kummer_m(
         return Ok(COMPLEX_NAN);
     }
     if z.re < 0.0 {
-        return Ok(z.exp() * kummer_m_series(b - a, b, -z, family)?);
+        return Ok(z.exp() * kummer_m_series(b - a, NO_OFFSET, b, -z, family)?);
     }
-    kummer_m_series(a, b, z, family)
+    kummer_m_series(a, NO_OFFSET, b, z, family)
 }
 
-fn kummer_m_series(
+const NO_OFFSET: Complex64 = Complex64::new(0.0, 0.0);
+
+/// The power series of [`kummer_m`] without the transformation, for `M(a +
+/// a_offset, b, z)` with an offset of the order of the rounding error of `a`.
+pub(crate) fn kummer_m_series(
     a: Complex64,
+    a_offset: Complex64,
     b: Complex64,
     z: Complex64,
     family: &'static str,
@@ -143,13 +154,16 @@ fn kummer_m_series(
     let max_terms = iteration_cap(MAX_KUMMER_TERMS);
     for index in 1..=max_terms {
         let previous = (index - 1) as f64;
-        term *= (a + previous) * z / ((b + previous) * index as f64);
+        term *= (a + previous + a_offset) * z / ((b + previous) * index as f64);
 
         let corrected = term - compensation;
         let next = sum + corrected;
         compensation = (next - sum) - corrected;
         sum = next;
-        if term.norm() <= 4.0 * f64::EPSILON * sum.norm().max(1.0) {
+        // Until the b + n nearest to zero has divided a term, the later terms
+        // need not be small.
+        let past_small_divisors = b.re + previous > 0.0 || term == Complex64::new(0.0, 0.0);
+        if past_small_divisors && term.norm() <= 4.0 * f64::EPSILON * sum.norm().max(1.0) {
             return Ok(sum);
         }
     }
@@ -163,6 +177,17 @@ pub(crate) fn reciprocal_gamma(z: Complex64) -> Complex64 {
         sin_pi_complex(z) * gamma_complex(1.0 - z) / PI
     } else {
         (-log_gamma_complex(z)).exp()
+    }
+}
+
+/// `1/Γ(z + offset)` for an `offset` of the order of the rounding error of `z`.
+/// It matters next to the poles of Γ, where `1/Γ` is proportional to the
+/// distance from the pole.
+pub(crate) fn reciprocal_gamma_offset(z: Complex64, offset: Complex64) -> Complex64 {
+    if z.re < 0.5 {
+        sin_pi_offset(z, offset) * gamma_complex(1.0 - z) / PI
+    } else {
+        reciprocal_gamma(z)
     }
 }
 
@@ -340,7 +365,8 @@ const MAX_TRICOMI_STEPS: usize = 1_000_000;
 /// Cap on the terms of one Taylor step of [`tricomi_u`].
 const MAX_TRICOMI_TAYLOR_TERMS: usize = 500;
 
-fn is_nonpositive_integer(z: Complex64) -> bool {
+/// Whether `z` is 0, −1, −2, ….
+pub(crate) fn is_nonpositive_integer(z: Complex64) -> bool {
     z.im == 0.0 && z.re <= 0.0 && z.re == z.re.round()
 }
 
@@ -476,14 +502,26 @@ pub(crate) fn tricomi_u(
     z: Complex64,
     family: &'static str,
 ) -> Result<Complex64, SpecialError> {
+    Ok(tricomi_u_with_derivative(a, b, z, family)?.0)
+}
+
+/// [`tricomi_u`] and `z dU/dz`.
+pub(crate) fn tricomi_u_with_derivative(
+    a: Complex64,
+    b: Complex64,
+    z: Complex64,
+    family: &'static str,
+) -> Result<(Complex64, Complex64), SpecialError> {
     if !all_finite(&[a, b, z]) || z == Complex64::new(0.0, 0.0) {
-        return Ok(COMPLEX_NAN);
+        return Ok((COMPLEX_NAN, COMPLEX_NAN));
     }
     if b.re < 1.0 {
-        return Ok(z.powc(1.0 - b) * tricomi_u(a - b + 1.0, 2.0 - b, z, family)?);
+        let power = z.powc(1.0 - b);
+        let (value, derivative) = tricomi_u_with_derivative(a - b + 1.0, 2.0 - b, z, family)?;
+        return Ok((power * value, power * ((1.0 - b) * value + derivative)));
     }
-    if let Some((value, _)) = tricomi_u_asymptotic(a, b, z) {
-        return Ok(value);
+    if let Some(solution) = tricomi_u_asymptotic(a, b, z) {
+        return Ok(solution);
     }
 
     let max_steps = iteration_cap(MAX_TRICOMI_STEPS);
@@ -536,7 +574,7 @@ pub(crate) fn tricomi_u(
         let from = Complex64::from_polar(radius, ray + angle * index as f64 / arc_steps);
         solution = advance_kummer_equation((a, b), from, ratio, solution, family)?;
     }
-    Ok(solution.0)
+    Ok(solution)
 }
 
 /// Riemann zeta function for real `s`; NaN at the pole `s = 1`.

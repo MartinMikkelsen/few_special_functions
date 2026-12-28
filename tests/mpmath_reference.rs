@@ -21,6 +21,7 @@ use reference::{Check, Report, Table};
 /// A function of two or three real arguments, as listed in the check tables below.
 type Real2 = fn(f64, f64) -> f64;
 type Real3 = fn(f64, f64, f64) -> f64;
+type Complex3 = fn(Complex64, Complex64, Complex64) -> Complex64;
 
 macro_rules! table {
     ($name:literal) => {
@@ -225,12 +226,27 @@ fn whittaker_functions() {
 
     let table = table!("whittaker_complex");
     let inputs = &["kappa_re", "kappa_im", "mu_re", "mu_im", "z_re", "z_im"];
-    Check::new(&table, "M (complex)", inputs, "m", 1e-14).run_complex(&mut report, |row| {
-        whittaker::whittaker_m_complex(row.complex("kappa"), row.complex("mu"), row.complex("z"))
-    });
-    Check::new(&table, "W (complex)", inputs, "w", 2e-13).run_complex(&mut report, |row| {
-        whittaker::whittaker_w_complex(row.complex("kappa"), row.complex("mu"), row.complex("z"))
-    });
+    let cases: [(&str, &str, f64, Complex3); 4] = [
+        ("M (complex)", "m", 5e-11, whittaker::whittaker_m_complex),
+        (
+            "dM/dz (complex)",
+            "dm",
+            5e-11,
+            whittaker::d_whittaker_m_complex,
+        ),
+        ("W (complex)", "w", 2e-13, whittaker::whittaker_w_complex),
+        (
+            "dW/dz (complex)",
+            "dw",
+            2e-13,
+            whittaker::d_whittaker_w_complex,
+        ),
+    ];
+    for (quantity, expected, tolerance, function) in cases {
+        Check::new(&table, quantity, inputs, expected, tolerance).run_complex(&mut report, |row| {
+            function(row.complex("kappa"), row.complex("mu"), row.complex("z"))
+        });
+    }
     report.finish();
 }
 

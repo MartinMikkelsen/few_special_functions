@@ -517,6 +517,9 @@ def whittaker_tables() -> None:
     # 1/2 + mu - kappa, the exponent of the integral for W, next to 0 and -1.
     points += [(mu + 0.5 + order - a, mu, z) for mu in (0.0, 0.5, 1.0) for order in (0, 1)
                for a in (5e-3, 1e-4, 1e-8) for z in (0.1, 5.0)]
+    # mu next to a half-integer, with mu + kappa - 1/2 next to an integer in the first cases.
+    points += [(kappa, mu, z) for kappa, mu in ((3.0, 1.500001), (2.0, 1.4999), (0.0, 1.4999999999999984), (0.3, 1.0000000000001))
+               for z in (0.1, 2.5, 5.0)]
     for kappa, mu, z in points:
         k, m, zz = mpf(kappa), mpf(mu), mpf(z)
         # Degenerate parameters put exact zeros on the grid (M and W are
@@ -541,16 +544,36 @@ def whittaker_tables() -> None:
     write("whittaker", "M_{kappa,mu}(z), W_{kappa,mu}(z) (DLMF 13.14) and their z-derivatives",
           ["kappa", "mu", "z", "m", "dm", "w", "dw"], rows)
 
+
+def whittaker_complex_tables() -> None:
     rows = []
     cases = [((0.5, 0.2), (0.75, -0.1), (1.0, 2.0)), ((-1.0, 0.0), (1.5, 0.0), (2.0, -1.0)),
              ((0.0, 1.0), (0.5, 0.5), (0.5, 0.5)), ((2.0, -0.5), (0.3, 0.0), (5.0, 3.0)),
              ((0.0, 0.0), (0.5, 0.0), (-1.0, 1.0)), ((1.0, 0.0), (1.0, 0.0), (3.0, 0.0))]
+    # W where its two M terms cancel: moderate z in every direction, and mu at and next to half-integers.
+    cases += [(k, m, (r * math.cos(t), r * math.sin(t)))
+              for k, m in (((0.3, 0.0), (0.7, 0.0)), ((0.0, 0.0), (1.0, 0.0)), ((-5.0, 0.0), (0.5, 0.0)),
+                           ((0.3, 0.0), (1.500000000001, 0.0)), ((1.5, -0.8), (2.2, 0.6)))
+              for r in (2.0, 10.0, 25.0, 40.0) for t in (0.0, 0.8, -1.5, 2.2, -3.0)]
+    # M a polynomial times exp(-z/2) (kappa = 1, 3.5) or exp(z/2) (kappa = -1), on its decaying side and across.
+    cases += [((k, 0.0), (m, 0.0), z) for k, m in ((1.0, 0.5), (3.5, 1.0), (-1.0, 0.5))
+              for z in ((25.0, 96.82458365518542), (50.0, 193.64916731037084), (-8.0, 30.0), (-90.0, 10.0), (0.0, 40.0))]
     for kappa, mu, z in cases:
         k, m, zz = mpc(*kappa), mpc(*mu), mpc(*z)
-        rows.append([*map(fmt_float, (*kappa, *mu, *z)),
-                     *complex_cols(mpmath.whitm(k, m, zz)), *complex_cols(mpmath.whitw(k, m, zz))])
-    write("whittaker_complex", "M_{kappa,mu}(z), W_{kappa,mu}(z) on the principal branch",
-          ["kappa_re", "kappa_im", "mu_re", "mu_im", "z_re", "z_im", "m_re", "m_im", "w_re", "w_im"], rows)
+        wm, ww = mpmath.whitm(k, m, zz), mpmath.whitw(k, m, zz)
+        # DLMF section 13.15
+        dm = (mpf(1) / 2 - k / zz) * wm + (mpf(1) / 2 + m + k) * mpmath.whitm(k + 1, m, zz) / zz
+        dw = (mpf(1) / 2 - k / zz) * ww - mpmath.whitw(k + 1, m, zz) / zz
+        wronskian = -mpmath.gamma(1 + 2 * m) * mpmath.rgamma(mpf(1) / 2 + m - k)
+        if wronskian == 0:  # W is a multiple of M
+            agree(wm * dw, dm * ww, f"Wronskian M,W({kappa}, {mu}, {z})", rel=mpf(10) ** -25)
+        else:
+            agree(wm * dw - dm * ww, wronskian, f"Wronskian M,W({kappa}, {mu}, {z})", rel=mpf(10) ** -25)
+        rows.append([*map(fmt_float, (*kappa, *mu, *z)), *complex_cols(wm), *complex_cols(dm),
+                     *complex_cols(ww), *complex_cols(dw)])
+    write("whittaker_complex", "M_{kappa,mu}(z), W_{kappa,mu}(z) on the principal branch and their z-derivatives",
+          ["kappa_re", "kappa_im", "mu_re", "mu_im", "z_re", "z_im", "m_re", "m_im", "dm_re", "dm_im",
+           "w_re", "w_im", "dw_re", "dw_im"], rows)
 
 
 # ----------------------------------------------------------------------------
@@ -1044,6 +1067,7 @@ TABLES = {
     "marcum_q": marcum_q_tables,
     "parabolic_cylinder": parabolic_cylinder_tables,
     "whittaker": whittaker_tables,
+    "whittaker_complex": whittaker_complex_tables,
     "coulomb": coulomb_tables,
     "coulomb_low_order": coulomb_low_order_tables,
     "coulomb_complex": coulomb_complex_tables,

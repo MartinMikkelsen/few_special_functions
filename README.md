@@ -145,7 +145,8 @@ function, its error on the same points is shown for comparison.
 | `parabolic_cylinder_d`, `d_parabolic_cylinder_d` | ν ∈ [−3.5, 5], x ∈ [−5, 10] | 7.6e-15 | 1.0e-10 |
 | `whittaker_m`, `d_whittaker_m` | κ ∈ [−5, 5], μ ∈ [−1.3, 3.5], z ∈ [0.01, 1000] | 2.9e-13 | — |
 | `whittaker_w`, `d_whittaker_w` | same | 4.4e-13 | — |
-| `whittaker_m_complex`, `whittaker_w_complex` | 6 points | 4.7e-14 | — |
+| `whittaker_w_complex`, `d_whittaker_w_complex` | 121 points with \|κ\| ≤ 5, \|μ\| ≤ 2.3, \|z\| ≤ 200 | 1.6e-13 | — |
+| `whittaker_m_complex`, `d_whittaker_m_complex` | same | 3.3e-11 | — |
 | `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ ∈ {0, 0.5, 1, 2, 5, 10, 20}, η ∈ [−50, 50], ρ ∈ [1e-3, 1e3] | 3.6e-13 | — |
 | `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ + 1 ∈ {1e-14, 1e-12, 1e-8, 1e-6, 1e-3, 0.1, 0.4, 0.8}, η ∈ {−3, −0.5, 0, 1e-9, 0.5, 4}, ρ ∈ [0.05, 60]; not valid at ℓ = −1/2, η = 1/2, ρ < 1/2, where the error reaches 2e-2 ([#27](https://github.com/MartinMikkelsen/few_special_functions/issues/27)) | 1.5e-13 | — |
 | `coulomb::h_plus_complex`, `h_minus_complex`, `g_complex` | ℓ ∈ {0, 0.5, 1, 1 + 1e-9, 2, 5, 0.4 + 0.2i}, complex η, \|η\| ≤ 5, complex ρ, \|ρ\| ∈ [0.01, 40] | 7.2e-14 | — |
