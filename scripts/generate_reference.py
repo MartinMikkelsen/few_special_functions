@@ -162,11 +162,34 @@ def debye_near_singular(n, beta, x):
     q = n + 1 - beta
     g = lambda t: (t / mpmath.expm1(t)) ** beta if t else mpf(1)
     dg = lambda t: beta * g(t) * (1 / t - 1 - 1 / mpmath.expm1(t))
-    points = [mpf(0)] + [p for p in (mpf(1) / 2, mpf(3), mpf(12)) if p < x] + [x]
+    inner = {mpf(1) / 2, mpf(3), mpf(12)} | ({1 / beta, 6 / beta} if beta > 5 else set())
+    points = [mpf(0)] + sorted(p for p in inner if p < x) + [x]
     subtracted = x**q / q + mpmath.quad(lambda t: t ** (q - 1) * (g(t) - 1), points)
     by_parts = (x**q * g(x) - mpmath.quad(lambda t: t**q * dg(t), points)) / q
     agree(subtracted, by_parts, f"D_{n}({beta}, {x})", rel=mpf(10) ** -25)
     return n / x**n * subtracted
+
+
+def debye_peaked(n, beta, x):
+    """D_n(beta, x) for large n and beta <= n, where the integrand has a narrow
+    peak: with breakpoints next to the peak, in t and in ln t. The integrand is
+    divided by its maximum, because mpmath.quad has an absolute tolerance."""
+    q = n + 1 - beta
+    log_f = lambda t: (q - 1) * mpmath.log(t) + beta * mpmath.log(t / mpmath.expm1(t))
+    # d/dt log_f = 0 at t = (n/beta) (1 - exp(-t)), which has a root t > 0 for n > beta.
+    peak = n / beta
+    for _ in range(200):
+        peak = n / beta * -mpmath.expm1(-peak)
+    top = log_f(min(peak, x))
+    width = 1 / mpmath.sqrt(beta)
+    inner = {peak * mpf(k) / 4 for k in range(1, 5)} | {peak + k * width for k in range(-8, 13, 2)}
+    points = [mpf(0)] + sorted(p for p in inner if 0 < p < x) + [x]
+    direct = mpmath.quad(lambda t: mpmath.exp(log_f(t) - top) if t else mpf(0), points)
+    logs = [mpmath.log(p) for p in points[1:]]
+    logs = [logs[0] - 150 / q, logs[0] - 30 / q, logs[0] - 5 / q] + logs
+    in_log = mpmath.quad(lambda y: mpmath.exp(y + log_f(mpmath.exp(y)) - top), logs)
+    agree(direct, in_log, f"D_{n}({beta}, {x})", rel=mpf(10) ** -25)
+    return n / x**n * direct * mpmath.exp(top)
 
 
 def debye_tables() -> None:
@@ -191,6 +214,19 @@ def debye_tables() -> None:
                 value = debye_near_singular(mpf(n), mpf(beta), mpf(x))
                 rows.append([fmt_float(n), fmt_float(beta), fmt_float(x), fmt(value)])
     write("debye", "D_n(beta, x) = (n/x^n) int_0^x t^n/(exp(t)-1)^beta dt",
+          ["n", "beta", "x", "value"], rows)
+
+
+def debye_large_order_tables() -> None:
+    """Larger n: a narrow peak, or beta next to n + 1."""
+    rows = []
+    for n in [9.6, 30.0, 40.0, 100.0]:
+        for beta in [1.0, n / 2, n - 1, n + 0.3, n + 0.9, n + 0.99, n + 1 - 1e-6]:
+            for x in [0.05, 1.0, 6.0, 40.0]:
+                value = (debye_near_singular if beta > n else debye_peaked)(
+                    mpf(n), mpf(beta), mpf(x))
+                rows.append([fmt_float(n), fmt_float(beta), fmt_float(x), fmt(value)])
+    write("debye_large_order", "D_n(beta, x) = (n/x^n) int_0^x t^n/(exp(t)-1)^beta dt",
           ["n", "beta", "x", "value"], rows)
 
 
@@ -936,6 +972,7 @@ TABLES = {
     "fermi_dirac": fermi_dirac_tables,
     "bose_einstein": bose_einstein_tables,
     "debye": debye_tables,
+    "debye_large_order": debye_large_order_tables,
     "dawson": dawson_tables,
     "voigt": voigt_tables,
     "fresnel": fresnel_tables,

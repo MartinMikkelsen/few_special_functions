@@ -131,6 +131,7 @@ function, its error on the same points is shown for comparison.
 | `fermi_dirac_integral`, `_norm` | j ∈ [−0.5, 10], x ∈ [−50, 10⁴] | 8.1e-15 | — |
 | `bose_einstein_integral`, `_norm` | k ∈ [−4.5, 4.5], η ∈ [−50, 0] | 1.1e-15 | — |
 | `debye_function` | n ∈ [0.25, 4], β ∈ [0.23, 3], β ≤ n + 1 − 1e-12, x ∈ [1e-3, 40] | 1.4e-15 | — |
+| `debye_function` | n ∈ {9.6, 30, 40, 100}, β ∈ [1, n + 1 − 1e-6], x ∈ [0.05, 40] | 7.2e-15 | — |
 | `dawson` | \|x\| ∈ [1e-10, 1e10] | 9.5e-16 | 8.3e-16 |
 | `voigt` | \|x\| ≤ 10⁶, y ∈ [0, 10³] | 1.2e-15 | 7.2e-15 |
 | `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1e3] | 7.1e-14 | 4.7e-16 |
@@ -150,8 +151,8 @@ function, its error on the same points is shown for comparison.
 | `mathieu_ce`, `mathieu_se` (error / max(\|value\|, 1)) | same, x ∈ [0, 7.5] | 9.5e-15 | 1.9 (m = 25, q = 250) |
 | `mathieu_ce_derivative`, `mathieu_se_derivative` (error / max(\|value\|, m)) | same | 2.4e-14 | 1.3 |
 | `struve_h`, `struve_l` | ν ∈ [−2.5, 50], x ∈ [1e-3, 1e3] | 6.6e-14 | 3.0e-13 |
-| `struve_h` | ν ∈ [0.51, 1.25], x ∈ [1, 150] | 5.6e-14 | 1.0e-15 |
 | `struve_h`, `struve_l` | ν ∈ {120, 300}, x ∈ [30, 200] | 3.7e-13 | 3.0e-13 |
+| `struve_h` | ν ∈ [0.51, 1.25], x ∈ [1, 150] | 5.6e-14 | 1.0e-15 |
 | `jahnke_emden::lambda`, `lambda_derivative` | ν ∈ [−2.5, 200], \|x\| ∈ [1e-8, 1e5] | 1.4e-13 | 9.6e-13 (NaN at x = 1e5) |
 | `coulomb::phase`, `coulomb::aux_g` | the 61 points of `phi_dot` | 2.2e-14 | — |
 | `coulomb::phi_dot`, `coulomb::psi`, `coulomb::i` | ℓ ∈ {0, 0.5, 1, 1.5, 2, 3.5, 4, 6}, η ∈ {−0.7, 0.2, 0.5, 1.2, 2}, ρ ∈ [0.5, 5] | 2.0e-10 (median 2e-14) | — |

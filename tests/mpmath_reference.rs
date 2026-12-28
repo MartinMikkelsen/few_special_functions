@@ -78,6 +78,18 @@ fn debye_functions() {
         .run(&mut report, |row| {
             debye::debye_function(row.get("n"), row.get("beta"), row.get("x"))
         });
+    // The factor (scale/x)^n carries a rounding error proportional to n.
+    let table = table!("debye_large_order");
+    Check::new(
+        &table,
+        "D_n(beta, x), large n",
+        &["n", "beta", "x"],
+        "value",
+        1.5e-14,
+    )
+    .run(&mut report, |row| {
+        debye::debye_function(row.get("n"), row.get("beta"), row.get("x"))
+    });
     report.finish();
 }
 

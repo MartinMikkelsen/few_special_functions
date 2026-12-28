@@ -190,6 +190,15 @@ pub fn debye_function_tol_checked(
     })
 }
 
+/// ln (t / (eᵗ − 1)) for 0 ≤ t ≤ 1/4 from its series −t/2 − Σ B₂ₖ t²ᵏ/(2k (2k)!).
+/// The logarithm itself has an absolute error of about ε, which is too large
+/// next to t = 0, where the integrand divides by a power of t.
+fn log_bose_series(t: f64) -> f64 {
+    let t2 = t * t;
+    let tail = 1.0 / 181_440.0 + t2 * (-1.0 / 9_676_800.0 + t2 / 479_001_600.0);
+    -t * (0.5 + t * (1.0 / 24.0 + t2 * (-1.0 / 2880.0 + t2 * tail)))
+}
+
 /// D_n(β, x) for finite `x > 0` and parameters in the domain.
 fn positive_argument(
     n: f64,
@@ -213,8 +222,8 @@ fn positive_argument(
     let relative_tolerance = tol.max(8.0 * f64::EPSILON);
     // ln (t / (eᵗ − 1))
     let log_bose = |t: f64| {
-        if t == 0.0 {
-            0.0
+        if t <= 0.25 {
+            log_bose_series(t)
         } else if t <= 1.0 {
             (t / t.exp_m1()).ln()
         } else {
@@ -288,6 +297,26 @@ mod tests {
     fn at_zero() {
         assert_eq!(debye_function(1.0, 1.0, 0.0), 1.0);
         assert_eq!(debye_function(3.0, 2.0, 0.0), f64::INFINITY);
+    }
+
+    /// Large β multiplies the rounding error of ln (t/(eᵗ − 1)) at small t.
+    #[test]
+    fn beta_just_below_n_plus_one_converges() {
+        for n in [9.6, 15.0, 30.0, 40.0, 100.0, 300.0] {
+            for q in [0.5, 0.1, 0.03, 0.01, 1e-3, 1e-6] {
+                for x in [0.1, 1.0, 10.0] {
+                    let value = debye_function_checked(n, n + 1.0 - q, x);
+                    assert!(value.is_ok_and(|v| v > 0.0), "n = {n}, q = {q}, x = {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn log_bose_series_joins_the_logarithm() {
+        let t: f64 = 0.25;
+        let logarithm = (t / t.exp_m1()).ln();
+        assert!((log_bose_series(t) - logarithm).abs() < 4.0 * f64::EPSILON);
     }
 
     #[test]
