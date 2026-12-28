@@ -252,10 +252,17 @@ fn marcum_q_small_x(m: f64, x: f64, y: f64) -> Result<f64, SpecialError> {
 /// Asymptotic for large ξ = 2√(xy) with M² < 2ξ  (section 4.1).
 fn marcum_q_large_xy(m: f64, x: f64, y: f64, xi: f64) -> Result<f64, SpecialError> {
     let delta = y.sqrt() - x.sqrt();
+    let gauss = (-delta * delta).exp();
+    let erfc = erfc_real(delta.abs())?;
+    if gauss == 0.0 && erfc == 0.0 {
+        // Every term of the sum underflows. The factors that multiply them can
+        // overflow (for a or b above about 1e150), which would give NaN.
+        return Ok(if x > y { 1.0 } else { 0.0 });
+    }
     let sigma = delta * delta / xi;
     let rho0 = (y / x).sqrt();
     let rho_fac = (y / x).powf(m / 2.0) / (8.0 * PI).sqrt();
-    let ef = (-delta * delta).exp() * xi.sqrt();
+    let ef = gauss * xi.sqrt();
 
     let phi = if delta.abs() < 1e-5 {
         if sigma == 0.0 {
@@ -264,13 +271,13 @@ fn marcum_q_large_xy(m: f64, x: f64, y: f64, xi: f64) -> Result<f64, SpecialErro
             (PI / sigma).sqrt() - 2.0 * xi.sqrt()
         }
     } else {
-        (PI / sigma).sqrt() * erfc_real(delta.abs())?
+        (PI / sigma).sqrt() * erfc
     };
 
     let mut big_phi = phi;
     // The sign and the start of the sum must agree on the side of x = y, also
     // where rho0 rounds to 1.
-    let half_erfc = rho0.powf(m - 0.5) / 2.0 * erfc_real(delta.abs())?;
+    let half_erfc = rho0.powf(m - 0.5) / 2.0 * erfc;
     let (mut s, mut big_psi) = if x > y {
         (1.0, -half_erfc)
     } else {
@@ -532,6 +539,13 @@ pub fn marcum_q_order_one_checked(a: f64, b: f64) -> Result<f64, SpecialError> {
 ///
 /// Returns NaN unless a > 0 and b ≥ 0.
 ///
+/// # Limitations
+///
+/// For ab > 700 and M above about 50 the result can be wrong without any
+/// indication, because the large-x series used for I_{M−1}(ab) does not reach full
+/// precision there; see
+/// <https://github.com/MartinMikkelsen/few_special_functions/issues/26>.
+///
 /// # Examples
 ///
 /// ```
@@ -723,6 +737,19 @@ mod tests {
         assert!((marcum_q(1.0, 0.2, 0.6) - 0.838249985438908).abs() < 1e-9);
         assert!((marcum_q(5.0, 0.2, 0.6) - 0.999998670306184).abs() < 1e-9);
         assert!((marcum_q(1.0, 1.2, 1.6) - 0.501536568390858).abs() < 1e-9);
+    }
+
+    #[test]
+    fn marcum_q_at_huge_arguments() {
+        // The terms of the large-ξ expansion underflow and their factors overflow.
+        for mu in [0.5, 2.0, 200.0] {
+            for huge in [1e154, 1e200, f64::INFINITY] {
+                assert_eq!(marcum_q_checked(mu, huge, 5.0), Ok(1.0), "a = {huge}");
+            }
+            for huge in [1e153, 1e154] {
+                assert_eq!(marcum_q_checked(mu, 9.0, huge), Ok(0.0), "b = {huge}");
+            }
+        }
     }
 
     #[test]
