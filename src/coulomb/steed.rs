@@ -101,20 +101,33 @@ fn steed(ell: f64, eta: f64, rho: f64) -> Result<Waves, SpecialError> {
 /// positive at high order, so the sign of `F` is the product of the signs of
 /// the tails. The depth is doubled until the result stops changing, up to
 /// [`MAX_CF1_DEPTH`].
+///
+/// As `ell -> -1` both `S_{ell+1}` and the quotient grow like `eta/(ell+1)` while
+/// `F'/F` stays bounded. The last step is therefore written with
+/// `T_{ell+1} - … = S_{ell+1} + u`, `u = F'_{ell+1}/F_{ell+1}`, as
+/// `F'/F = (S_{ell+1} u + S_{ell+1}² - R_{ell+1}²) / (S_{ell+1} + u)`, where
+/// `S_k² - R_k² = k²/rho² + 2 eta/rho - 1` has no large terms.
 fn cf1(ell: f64, eta: f64, rho: f64) -> Result<(f64, f64), SpecialError> {
     let s = |k: f64| k / rho + eta / k;
     let r2 = |k: f64| 1.0 + (eta / k) * (eta / k);
     let evaluate = |depth: usize| {
         let mut tail = s(ell + depth as f64) + s(ell + depth as f64 + 1.0);
         let mut sign = 1.0;
-        for k in (1..depth).rev() {
+        for k in (2..depth).rev() {
             let k = ell + k as f64;
             tail = s(k) + s(k + 1.0) - r2(k + 1.0) / tail;
             if tail < 0.0 {
                 sign = -sign;
             }
         }
-        (s(ell + 1.0) - r2(ell + 1.0) / tail, sign)
+        let first = ell + 1.0;
+        let s1 = s(first);
+        let u = s(first + 1.0) - r2(first + 1.0) / tail;
+        if s1 + u < 0.0 {
+            sign = -sign;
+        }
+        let difference = (first / rho) * (first / rho) + 2.0 * eta / rho - 1.0;
+        ((s1 * u + difference) / (s1 + u), sign)
     };
 
     let max_depth = iteration_cap(MAX_CF1_DEPTH);

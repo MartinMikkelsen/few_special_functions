@@ -480,6 +480,23 @@ def coulomb_tables() -> None:
           ["ell", "eta", "value"], rows)
 
 
+def coulomb_low_order_tables() -> None:
+    """F and G for -1 < ell < 0, mostly close to ell = -1."""
+    rows = []
+    for ell in [-1 + 1e-14, -1 + 1e-12, -1 + 1e-8, -1 + 1e-6, -0.999, -0.9, -0.6, -0.2]:
+        for eta in [-3.0, -0.5, 0.0, 1e-9, 0.5, 4.0]:
+            for rho in [0.05, 0.7, 2.0, 11.0, 60.0]:
+                l, e, r = mpf(ell), mpf(eta), mpf(rho)
+                f = mpmath.coulombf(l, e, r)
+                g = mpmath.coulombg(l, e, r)
+                df = mpmath.diff(lambda t: mpmath.coulombf(l, e, t), r)
+                dg = mpmath.diff(lambda t: mpmath.coulombg(l, e, t), r)
+                agree(df * g - f * dg, mpf(1), f"Wronskian F,G({ell}, {eta}, {rho})", rel=mpf(10) ** -20)
+                rows.append([fmt_float(ell), fmt_float(eta), fmt_float(rho), fmt(f), fmt(g)])
+    write("coulomb_low_order", "F_l(eta, rho), G_l(eta, rho) (DLMF 33.2) for -1 < l < 0",
+          ["ell", "eta", "rho", "f", "g"], rows)
+
+
 def coulomb_h(ell, eta, rho, sign):
     """H+ (sign = 1) or H- (sign = -1) from DLMF 33.2.7, with W written as Tricomi's U."""
     lg = mpmath.loggamma
@@ -654,11 +671,18 @@ def struve_tables() -> None:
     # The series/integral switch x^2 = 8(nu + 3/2) beyond x = 30, and the tails.
     points += [(nu, x) for nu in (120.0, 300.0) for x in (30.0, 31.0, 34.0, 35.0, 49.0, 52.0, 200.0)]
     points += [(0.0, -3.0), (1.0, -3.0), (2.0, -40.0), (-1.0, -0.5)]
+    # Next to the zeros of 1/Gamma(nu + 3/2). The integrals below are nearly
+    # singular there, so the check is the direct sum.
+    near_poles = [(pole + sign * distance, x) for pole in (-1.5, -2.5, -3.5, -4.5, -10.5)
+                  for distance in (1e-4, 1e-8, 1e-12) for sign in (1, -1) for x in (0.5, 2.0, 15.0)]
+    points += near_poles
     rows = []
     for nu, x in points:
         nn, xx = mpf(nu), mpf(x)
         h = mpmath.struveh(nn, xx)
-        if xx > 0:
+        if (nu, x) in near_poles:
+            agree(h, struve_series(nu, x, -1), f"struve_h({nu}, {x})", rel=mpf(10) ** -22)
+        elif xx > 0:
             y = mpmath.bessely(nn, xx)
             if nn > -mpf(0.5) and abs(y) > mpf(10) ** 10 * abs(h):
                 # H = Y + I cancels for x << nu; DLMF 11.5.1 does not.
@@ -669,13 +693,16 @@ def struve_tables() -> None:
                 agree(h, y + struve_h_minus_y(nn, xx), f"struve_h({nu}, {x})",
                       rel=mpf(10) ** -25, absolute=mpf(10) ** -30 * abs(y))
         lvalue = mpmath.struvel(nn, xx) if abs(x) < 700 else None
-        if lvalue is not None and 0 < xx <= 100:
+        if (nu, x) in near_poles:
+            agree(lvalue, struve_series(nu, x, 1), f"struve_l({nu}, {x})", rel=mpf(10) ** -22)
+        elif lvalue is not None and 0 < xx <= 100:
             agree(lvalue, struve_l_integral(nn, xx), f"struve_l({nu}, {x})", rel=mpf(10) ** -20)
         rows.append([fmt_float(nu), fmt_float(x), fmt(h),
                      fmt(lvalue) if lvalue is not None else "nan",
                      fmt_float(sc.struve(nu, x)), fmt_float(sc.modstruve(nu, x))])
     write("struve", "H_nu(x) (DLMF 11.2.1), L_nu(x) (DLMF 11.2.2); cross-checked by 11.5.2, "
-          "11.5.4 and 11.4.24; l = nan where L overflows binary64",
+          "11.5.4 and 11.4.24, or by direct summation next to the zeros of 1/Gamma(nu + 3/2); "
+          "l = nan where L overflows binary64",
           ["nu", "x", "h", "l", "scipy_h", "scipy_l"], rows)
 
 
@@ -901,6 +928,7 @@ TABLES = {
     "parabolic_cylinder": parabolic_cylinder_tables,
     "whittaker": whittaker_tables,
     "coulomb": coulomb_tables,
+    "coulomb_low_order": coulomb_low_order_tables,
     "coulomb_complex": coulomb_complex_tables,
     "coulomb_auxiliary": coulomb_auxiliary_tables,
     "mathieu": mathieu_tables,

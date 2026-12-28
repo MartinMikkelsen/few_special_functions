@@ -76,19 +76,15 @@ fn temme_gammas(mu: f64) -> (f64, f64) {
     (g1, g2)
 }
 
-/// `sin(πx)`, exact at integers and half-integers.
+/// `sin(πx)`, exact at integers and half-integers and accurate to a few `ε`
+/// relative to its value near the zeros.
 pub(crate) fn sin_pi(x: f64) -> f64 {
-    let r = x.rem_euclid(2.0);
-    if r == 0.0 || r == 1.0 {
-        return 0.0;
-    }
-    if r == 0.5 {
-        return 1.0;
-    }
-    if r == 1.5 {
-        return -1.0;
-    }
-    (PI * (if r > 1.0 { r - 2.0 } else { r })).sin()
+    // x mod 2 in [−1, 1], then sin(πr) = sin(π(±1 − r)) to reach [−1/2, 1/2].
+    // Both reductions are exact, so the distance to the nearest integer keeps
+    // all its digits; near ±π the rounded product πr would lose them.
+    let r = x - 2.0 * (x / 2.0).round();
+    let r = if r.abs() > 0.5 { r.signum() - r } else { r };
+    (PI * r).sin()
 }
 
 /// `cos(πx)`, exact at integers and half-integers.
@@ -363,6 +359,25 @@ mod tests {
             "{got:e} != {want:e} (relative error {:e})",
             ((got - want) / want).abs()
         );
+    }
+
+    #[test]
+    fn sin_pi_keeps_relative_accuracy_at_the_zeros() {
+        assert_eq!([sin_pi(-3.0), sin_pi(0.0), sin_pi(1.0)], [0.0; 3]);
+        assert_eq!([sin_pi(0.5), sin_pi(1.5), sin_pi(-0.5)], [1.0, -1.0, -1.0]);
+        // Exactly representable distances d: sin(π(n + d)) = (−1)^n πd to O(d³).
+        for (n, sign) in [
+            (0.0, 1.0),
+            (1.0, -1.0),
+            (-1.0, -1.0),
+            (-2.0, 1.0),
+            (3.0, -1.0),
+        ] {
+            for d in [2.0_f64.powi(-30), -(2.0_f64.powi(-30)), 2.0_f64.powi(-48)] {
+                close(sin_pi(n + d), sign * PI * d, 1e-15);
+            }
+        }
+        close(sin_pi(-1e-20), -1e-20 * PI, 1e-15);
     }
 
     /// mpmath 1.3.0 `besselj`/`bessely` at 50 digits, rounded to f64.

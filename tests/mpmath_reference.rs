@@ -253,7 +253,7 @@ fn coulomb_normalization_and_auxiliary() {
 
 #[test]
 fn coulomb_wave_functions() {
-    let table = table!("coulomb");
+    let tables = [table!("coulomb"), table!("coulomb_low_order")];
     let inputs = &["ell", "eta", "rho"];
     let mut report = Report::default();
     let cases: [(&str, &str, Real3); 4] = [
@@ -262,10 +262,12 @@ fn coulomb_wave_functions() {
         ("Re H+ = G", "g", |l, e, r| coulomb::h_plus(l, e, r).re),
         ("Im H+ = F", "f", |l, e, r| coulomb::h_plus(l, e, r).im),
     ];
-    for (quantity, expected, function) in cases {
-        Check::new(&table, quantity, inputs, expected, 1e-12).run(&mut report, |row| {
-            function(row.get("ell"), row.get("eta"), row.get("rho"))
-        });
+    for table in &tables {
+        for (quantity, expected, function) in cases {
+            Check::new(table, quantity, inputs, expected, 1e-12).run(&mut report, |row| {
+                function(row.get("ell"), row.get("eta"), row.get("rho"))
+            });
+        }
     }
     report.finish();
 }

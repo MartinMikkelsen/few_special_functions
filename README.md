@@ -143,13 +143,14 @@ function, its error on the same points is shown for comparison.
 | `whittaker_m`, `d_whittaker_m` | κ ∈ [−5, 5], μ ∈ [−1.3, 3.5], z ∈ [0.01, 1000] | 2.9e-13 | — |
 | `whittaker_w`, `d_whittaker_w` | same | 2.5e-13 | — |
 | `whittaker_m_complex`, `whittaker_w_complex` | 6 points | 4.7e-14 | — |
-| `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ ∈ {0, 0.5, 1, 2, 5, 10, 20}, η ∈ [−50, 50], ρ ∈ [1e-3, 1e3] | 4.7e-13 | — |
+| `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ ∈ {0, 0.5, 1, 2, 5, 10, 20}, η ∈ [−50, 50], ρ ∈ [1e-3, 1e3] | 3.6e-13 | — |
+| `coulomb::f`, `coulomb::g`, `coulomb::h_plus`, `coulomb::h_minus` | ℓ ∈ [−1 + 1e-14, −0.2], η ∈ [−3, 4], ρ ∈ [0.05, 60] | 1.5e-13 | — |
 | `coulomb::h_plus_complex`, `h_minus_complex`, `g_complex` | ℓ ∈ {0, 0.5, 1, 1 + 1e-9, 2, 5, 0.4 + 0.2i}, complex η, \|η\| ≤ 5, complex ρ, \|ρ\| ∈ [0.01, 40] | 7.2e-14 | — |
 | `coulomb::normalization` | ℓ ∈ [0, 5], η ∈ [−5, 10] | 6.2e-14 | — |
 | `mathieu_a`, `mathieu_b` (error / max(\|a\|, m², \|q\|)) | m ∈ [0, 25], q ∈ [−1000, 1000] | 6.7e-16 | 0.50 (m = 25, q = 250) |
 | `mathieu_ce`, `mathieu_se` (error / max(\|value\|, 1)) | same, x ∈ [0, 7.5] | 9.5e-15 | 1.9 (m = 25, q = 250) |
 | `mathieu_ce_derivative`, `mathieu_se_derivative` (error / max(\|value\|, m)) | same | 2.4e-14 | 1.3 |
-| `struve_h`, `struve_l` | ν ∈ [−2.5, 50], x ∈ [1e-3, 1e3] | 6.6e-14 | 3.0e-13 |
+| `struve_h`, `struve_l` | ν ∈ [−10.5, 50], x ∈ [1e-3, 1e3] | 6.6e-14 | 2.2e-10 |
 | `struve_h`, `struve_l` | ν ∈ {120, 300}, x ∈ [30, 200] | 3.7e-13 | 3.0e-13 |
 | `jahnke_emden::lambda`, `lambda_derivative` | ν ∈ [−2.5, 200], \|x\| ∈ [1e-8, 1e5] | 1.4e-13 | 9.6e-13 (NaN at x = 1e5) |
 | `coulomb::phase`, `coulomb::aux_g` | the 61 points of `phi_dot` | 2.2e-14 | — |
