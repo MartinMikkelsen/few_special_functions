@@ -622,7 +622,7 @@ pub(crate) fn inc_gamma_q(a: f64, x: f64, family: &'static str) -> Result<f64, S
 /// The recursion runs downward from `T_{n+1} = x`, and the depth `n` is doubled
 /// until two depths agree, up to [`MAX_FRACTION_DEPTH`]. Every `T_k` exceeds
 /// `x - a + 1 >= 2`, so no division is by zero.
-fn legendre_fraction(a: f64, x: f64, family: &'static str) -> Result<f64, SpecialError> {
+pub(crate) fn legendre_fraction(a: f64, x: f64, family: &'static str) -> Result<f64, SpecialError> {
     let max_depth = iteration_cap(MAX_FRACTION_DEPTH);
     let evaluate = |depth: usize| {
         let mut tail = x;

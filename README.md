@@ -138,6 +138,7 @@ function, its error on the same points is shown for comparison.
 | `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1e3] | 7.1e-14 | 4.7e-16 |
 | `fresnel_c_complex`, `fresnel_s_complex`, `fresnel_e_complex` | \|z\| ≤ 6.5 | 3.7e-14 | — |
 | `marcum_q` | μ ∈ [0.5, 25], a, b ∈ [0, 30] | 5.0e-14 | 5.5e-14 |
+| `marcum_q` | values from 1e-300 to 1e-220: μ ∈ [0.5, 50], a ∈ [8, 22], b − a ∈ [32, 38] | 2.3e-13 | — |
 | `dq_db` | M ∈ {1, 2, 3, 5}, a ∈ [1e-200, 26], b ∈ [0.1, 27] | 6.7e-14 | — |
 | `dq_db` | M ∈ {20, 50, 100, 135, 200}, a ∈ [1e-12, 15], b ∈ [0.5, 30] | 1.9e-13 | — |
 | `dq_db` | M ∈ [1, 1000], ab ∈ [715, 10300] | 3.4e-13 | — |

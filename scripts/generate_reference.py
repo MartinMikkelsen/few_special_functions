@@ -392,6 +392,27 @@ def marcum_q_tables() -> None:
         for a, b in ((30.0, 30.0), (26.5, 27.0), (20.0, 45.0), (45.0, 40.0), (100.0, 103.0))])
 
 
+def marcum_q_tiny_table() -> None:
+    # Values from 1e-220 down to 1e-300, where exp(-(a-b)^2/2) is smaller still.
+    tiny = [(22.5, 8.695866236368667, 45.963864392234385), (30.0, 10.0, 48.0),
+            (39.87536883466635, 17.641940648746367, 52.51460759505024)]
+    tiny += [(mu, a, a + d) for mu in (0.5, 5.0, 12.3, 20.0, 28.0) for a in (8.0, 12.0, 20.0) for d in (32.0, 34.5, 36.0)]
+    # (b - a)^2 / 2 above 2 a b, and mu^2 next to the limit 2 a b of the expansion.
+    tiny += [(8.0, 8.0, 46.0), (49.19425154855922, 21.02097871663992, 58.5568320116479), (47.32863826479688, 20.0, 56.0)]
+    rows = []
+    for mu, a, b in tiny:
+        m, aa, bb = mpf(mu), mpf(a), mpf(b)
+        value = marcum_q_series(m, aa, bb)
+        if value < mpf(10) ** -300:
+            continue
+        # quad stops at an absolute error, so the integrand is scaled to 1 at b.
+        f = lambda t: (t / bb) ** m * mpmath.exp((bb**2 - t**2) / 2) * mpmath.besseli(m - 1, aa * t)
+        check = mpmath.quad(f, [bb, bb + mpf(1) / 4, bb + 1, bb + 4]) * bb * (bb / aa) ** (m - 1)
+        agree(value, check * mpmath.exp(-(aa**2 + bb**2) / 2), f"Q_{mu}({a},{b})", rel=mpf(10) ** -25)
+        rows.append([fmt_float(mu), fmt_float(a), fmt_float(b), fmt(value)])
+    write("marcum_q_tiny", "Q_mu(a, b), as in marcum_q, between 1e-300 and 1e-220", ["mu", "a", "b", "value"], rows)
+
+
 def marcum_q_db_table(name, points) -> None:
     rows = []
     for m, a, b in points:
@@ -1049,6 +1070,7 @@ TABLES = {
     "voigt": voigt_tables,
     "fresnel": fresnel_tables,
     "marcum_q": marcum_q_tables,
+    "marcum_q_tiny": marcum_q_tiny_table,
     "parabolic_cylinder": parabolic_cylinder_tables,
     "whittaker": whittaker_tables,
     "coulomb": coulomb_tables,
