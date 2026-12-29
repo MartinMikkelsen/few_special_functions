@@ -69,7 +69,36 @@ fn cl1_data() {
 #[test]
 fn cl1_singularity() {
     assert!(clausen(order(1), 0.0).is_infinite());
-    assert!(clausen(order(1), 1e-16).is_infinite());
+    // Finite at every nonzero angle: −ln|2 sin(θ/2)| = −ln|θ| here.
+    for theta in [1e-14, 1e-16, 1e-300] {
+        check_rel(1, theta, clausen(order(1), theta), -theta.ln(), 1e-15);
+        check_rel(1, -theta, clausen(order(1), -theta), -theta.ln(), 1e-15);
+    }
+}
+
+#[test]
+fn parity_is_exact() {
+    // Cl_n(−θ) = (−1)^{n+1} Cl_n(θ)
+    for n in 1..=6 {
+        let sign = if n % 2 == 0 { -1.0 } else { 1.0 };
+        for theta in [1e-300, 1e-15, 1e-8, 0.3, 3.0, 3.5, 6.2, 10.0, 100.0] {
+            for f in [clausen, clausen_n20] {
+                let (minus, plus) = (f(order(n), -theta), f(order(n), theta));
+                assert_eq!(minus, sign * plus, "n = {n}, theta = {theta}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ci_on_the_imaginary_axis_is_the_limit_from_the_right() {
+    for y in [1e-3, 1.0, 2.5, 30.0] {
+        let upper = ci_complex(Complex::new(0.0, y));
+        for zero in [0.0, -0.0] {
+            assert_eq!(ci_complex(Complex::new(zero, -y)), upper.conj(), "y = {y}");
+        }
+        assert_eq!(upper.im, PI / 2.0);
+    }
 }
 
 #[test]

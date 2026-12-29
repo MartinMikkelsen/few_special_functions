@@ -127,7 +127,8 @@ function, its error on the same points is shown for comparison.
 
 | Function | Region | Max. relative error | SciPy |
 |---|---|---|---|
-| `clausen` | n = 1..6, θ ∈ [−2.7, 100] | 1.1e-14 | — |
+| `clausen` | n = 1..6, θ ∈ [−10, 100], \|θ\| ≥ 1e-15 | 1.1e-14 | — |
+| `clausen::ci_complex` | Re z ≥ 0, \|z\| ≤ 100 | 2.9e-15 | — |
 | `fermi_dirac_integral`, `_norm` | j ∈ [−0.5, 10], x ∈ [−50, 10⁴] | 8.1e-15 | — |
 | `bose_einstein_integral`, `_norm` | k ∈ [−4.5, 4.5], η ∈ [−50, 0] | 1.1e-15 | — |
 | `debye_function` | n ∈ [0.5, 4], β ∈ [0.5, 3], x ∈ [1e-3, 30] | 4.8e-16 | — |

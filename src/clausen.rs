@@ -266,6 +266,9 @@ const COMPLEX_NAN: Complex<f64> = Complex {
 /// Complex cosine integral Ci(z) = -½ (E₁(iz) + E₁(-iz)), with branch
 /// correction +πi when Re(z) < 0.
 ///
+/// On the imaginary axis the value is the limit from Re(z) > 0, so
+/// Ci(z̄) is the conjugate of Ci(z) for Re(z) ≥ 0.
+///
 /// # Examples
 ///
 /// ```
@@ -320,6 +323,11 @@ pub fn ci_complex_checked(z: Complex<f64>) -> Result<Complex<f64>, SpecialError>
     let mut v = -(expint_e1(i * z)? + expint_e1(-i * z)?) * 0.5;
     if z.re < 0.0 {
         v += Complex::new(0.0, PI);
+    } else if z.re == 0.0 && z.im < 0.0 {
+        // −iz is on the branch cut of E₁, where the logarithm takes the value of
+        // the side Im(−iz) > 0, that is Re(z) < 0. The limit from Re(z) > 0 is
+        // πi lower.
+        v -= Complex::new(0.0, PI);
     }
     Ok(v)
 }
@@ -450,12 +458,19 @@ fn clausen_impl(
         return Ok(at_zero(order));
     }
 
-    let theta_mod = theta.rem_euclid(2.0 * PI);
-
-    let (phi, sign) = if theta_mod <= PI {
-        (theta_mod, 1.0_f64)
+    // Reduce |θ|, which is exact, and restore the sign by the parity
+    // Cl_n(−θ) = (−1)^{n+1} Cl_n(θ). Adding 2π to a small negative θ instead would
+    // round away its low digits.
+    let theta_mod = theta.abs() % (2.0 * PI);
+    let (phi, folded) = if theta_mod <= PI {
+        (theta_mod, false)
     } else {
-        (2.0 * PI - theta_mod, (-1.0_f64).powi((n as i32) + 1))
+        (2.0 * PI - theta_mod, true)
+    };
+    let sign = if n.is_multiple_of(2) && folded != (theta < 0.0) {
+        -1.0
+    } else {
+        1.0
     };
 
     // phi = 0 after folding means theta is a multiple of 2π
@@ -464,10 +479,7 @@ fn clausen_impl(
     }
 
     if order == ClausenOrder::One {
-        if phi.abs() < 1e-14 {
-            return Ok(f64::INFINITY);
-        }
-        return Ok(sign * (-(2.0 * (phi / 2.0).sin()).abs().ln()));
+        return Ok(-(2.0 * (phi / 2.0).sin()).ln());
     }
 
     let s1: f64 = (1..m).map(|k| f_n(n, k, phi)).sum();
