@@ -26,7 +26,7 @@ use std::num::NonZeroU32;
 
 use crate::SpecialError;
 use crate::error::iteration_cap;
-use crate::numerics::inc_gamma_q;
+use crate::numerics::{inc_gamma_q, legendre_fraction};
 
 const FAMILY: &str = "marcum_q";
 /// Cap on the terms of the series in `Q(μ + n, y)`.
@@ -47,12 +47,21 @@ fn erfc_real(x: f64) -> Result<f64, SpecialError> {
         return Ok(2.0 - erfc_real(-x)?);
     }
     if x < 6.0 {
+        inc_gamma_q(0.5, x * x, FAMILY)
+    } else {
+        Ok((-x * x).exp() * erfc_scaled(x)?)
+    }
+}
+
+/// exp(x²)·erfc(x) for x ≥ 0, which does not underflow.
+fn erfc_scaled(x: f64) -> Result<f64, SpecialError> {
+    if x < 6.0 {
         // erfc(x) = Q(½, x²). The erf series this replaces reached terms of order 4·10⁴
         // before being subtracted from 1, and the asymptotic series below x ≈ 6 was
         // truncated at its smallest term while that term was still of order 10⁻⁸.
-        inc_gamma_q(0.5, x * x, FAMILY)
+        Ok((x * x).exp() * inc_gamma_q(0.5, x * x, FAMILY)?)
     } else {
-        // Asymptotic: erfc(x) ~ exp(-x²)/(x√π) · Σ (-1)^m (2m-1)!!/(2x²)^m
+        // Asymptotic: exp(x²)·erfc(x) ~ 1/(x√π) · Σ (-1)^m (2m-1)!!/(2x²)^m
         let x2 = x * x;
         let inv_2x2 = 1.0 / (2.0 * x2);
         let mut sum = 1.0;
@@ -66,7 +75,7 @@ fn erfc_real(x: f64) -> Result<f64, SpecialError> {
             min_norm = term.abs();
             sum += term;
         }
-        Ok((-x2).exp() / (x * PI.sqrt()) * sum)
+        Ok(sum / (x * PI.sqrt()))
     }
 }
 
@@ -281,13 +290,21 @@ fn marcum_q_small_x(m: f64, x: f64, y: f64) -> Result<f64, SpecialError> {
 /// Asymptotic for large ξ = 2√(xy) with M² < 2ξ  (section 4.1).
 fn marcum_q_large_xy(m: f64, x: f64, y: f64, xi: f64) -> Result<f64, SpecialError> {
     let delta = y.sqrt() - x.sqrt();
-    let gauss = (-delta * delta).exp();
-    let erfc = erfc_real(delta.abs())?;
-    if gauss == 0.0 && erfc == 0.0 {
-        // Every term of the sum underflows. The factors that multiply them can
-        // overflow (for a or b above about 1e150), which would give NaN.
+    let half_gauss = (-delta * delta / 2.0).exp();
+    if half_gauss == 0.0 {
+        // The sum is 0 or 1. The factors in its terms can overflow (for a or b
+        // above about 1e150), which would give NaN.
         return Ok(if x > y { 1.0 } else { 0.0 });
     }
+    // For x < y every term has the factor exp(−δ²), while (y/x)^{M/2} can be
+    // large. The factor is left out of the terms and applied to their sum:
+    // with it, the terms would reach the subnormal range, and lose digits,
+    // where the sum does not.
+    let (gauss, erfc, scale) = if x > y {
+        (half_gauss * half_gauss, erfc_real(delta.abs())?, 1.0)
+    } else {
+        (1.0, erfc_scaled(delta.abs())?, half_gauss)
+    };
     let sigma = delta * delta / xi;
     let rho0 = (y / x).sqrt();
     let rho_fac = (y / x).powf(m / 2.0) / (8.0 * PI).sqrt();
@@ -322,18 +339,39 @@ fn marcum_q_large_xy(m: f64, x: f64, y: f64, xi: f64) -> Result<f64, SpecialErro
     // any, where this equals 1/ρ₀, and the terms after it are not small. There is
     // at most one such n, so two consecutive small terms are conclusive.
     let mut previous_small = false;
+    // Φ_n = σ^{n−½} Γ(½−n, δ²), here with exp(δ²) factored out if x < y. One step
+    // of its recurrence multiplies a relative error by δ²/(n−½), so it is used
+    // upward only for n > δ² + ½. Below, D_n = ef/Φ_n comes from the continued
+    // fraction at the last n of a block and from the recurrence downward.
+    const BLOCK: usize = 8;
+    let delta2 = delta * delta;
+    let turning = (delta2 + 0.5).min(i32::MAX as f64) as usize;
+    let mut denominators = [0.0_f64; BLOCK];
+    let mut block_end = 0;
     let max_terms = iteration_cap(MAX_LARGE_XI_TERMS);
     for n in 1..=max_terms {
         s += big_psi;
         let small = big_psi.abs() <= f64::EPSILON * s.abs();
         if small && previous_small {
-            return Ok(s.max(0.0));
+            return Ok(s.max(0.0) * scale * scale);
         }
         previous_small = small;
-        let n = n as i32;
         rho_t = -rho_t;
         ef_cur /= xi;
-        big_phi = (ef_cur - sigma * big_phi) / (n as f64 - 0.5);
+        big_phi = if delta2 > 1.0 && n <= turning {
+            if n > block_end {
+                block_end = (n + BLOCK - 1).min(turning);
+                let mut denominator = legendre_fraction(0.5 - block_end as f64, delta2, FAMILY)?;
+                for k in (n..=block_end).rev() {
+                    denominators[(k - 1) % BLOCK] = denominator;
+                    denominator = delta2 / (1.0 - (k as f64 - 0.5) / denominator);
+                }
+            }
+            ef_cur / denominators[(n - 1) % BLOCK]
+        } else {
+            (ef_cur - sigma * big_phi) / (n as f64 - 0.5)
+        };
+        let n = n as i32;
         a_lo *= a_ratio(n, m - 1.0);
         a_hi *= a_ratio(n, m);
         big_psi = rho_t * (a_lo - a_hi / rho0) * big_phi;

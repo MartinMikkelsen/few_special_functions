@@ -153,6 +153,12 @@ fn marcum_q_function() {
             marcum_q::marcum_q(row.get("mu"), row.get("a"), row.get("b"))
         });
 
+    // Below 1e-220 a relative change of eps in b changes Q by more than 1e-13.
+    let table = table!("marcum_q_tiny");
+    Check::new(&table, "Q_mu(a, b)", &["mu", "a", "b"], "value", 1e-12).run(&mut report, |row| {
+        marcum_q::marcum_q(row.get("mu"), row.get("a"), row.get("b"))
+    });
+
     // At large M the error is that of the exponent, whose terms are of order M ln b.
     for (table, tolerance) in [
         (table!("marcum_q_db"), 1e-13),
