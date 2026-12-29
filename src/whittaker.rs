@@ -26,7 +26,10 @@
 
 use crate::SpecialError;
 use crate::error::iteration_cap;
-use crate::numerics::{gamma_complex, integrate, kummer_m, log_gamma_complex, reciprocal_gamma};
+use crate::numerics::{
+    gamma_complex, integrate, integrate_power_singularity, kummer_m, log_gamma_complex,
+    reciprocal_gamma,
+};
 use num_complex::Complex64;
 
 const FAMILY: &str = "whittaker";
@@ -312,32 +315,40 @@ fn terminating_order(kappa: f64, mu: f64) -> Option<usize> {
 /// (DLMF section 13.16).
 ///
 /// The integral is evaluated without the prefactor, so the quadrature
-/// tolerance is relative to an O(1) quantity; the substitution `u = v^(1/m)`,
-/// `m = min(a, 1)`, removes the `u^{a-1}` endpoint singularity.
+/// tolerance is relative to an O(1) quantity. For `a <= 1` the `u^{a-1}`
+/// endpoint singularity is integrated separately.
 fn w_real_integral(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
     let a = mu - kappa + 0.5;
     debug_assert!(a > 0.0);
     let power = mu + kappa - 0.5;
+    // The integrand peaks below `size` with a width of at most about sqrt(size).
+    let size = a + power.abs();
+    let upper = size + 12.0 * size.sqrt() + 60.0;
+    if a <= 1.0 {
+        let integral = integrate_power_singularity(
+            a,
+            |u| -u + power * (u / z).ln_1p(),
+            1.0 / (1.0 + power.abs() / z),
+            upper,
+            1e-15,
+            MAX_QUADRATURE_INTERVALS,
+            FAMILY,
+        )?;
+        // Γ(a) = Γ(1 + a)/a
+        return Ok((w_log_prefactor(kappa, z) + integral.ln() - libm::lgamma(1.0 + a)).exp());
+    }
     let log_normalization = -libm::lgamma(a);
-    let upper = (a + power.abs() + 50.0).max(60.0);
-    let m = a.min(1.0);
-    let kernel = |v: f64| {
-        if v == 0.0 {
-            return if a == m {
-                (log_normalization - m.ln()).exp()
-            } else {
-                0.0
-            };
+    let kernel = |u: f64| {
+        if u == 0.0 {
+            return 0.0;
         }
-        let u = v.powf(1.0 / m);
-        let log_jacobian = -m.ln() + (1.0 - m) * u.ln();
-        (log_normalization - u + (a - 1.0) * u.ln() + power * (u / z).ln_1p() + log_jacobian).exp()
+        (log_normalization - u + (a - 1.0) * u.ln() + power * (u / z).ln_1p()).exp()
     };
     let quadrature = |tolerance: f64| {
         integrate(
             kernel,
             0.0,
-            upper.powf(m),
+            upper,
             tolerance,
             MAX_QUADRATURE_INTERVALS,
             FAMILY,

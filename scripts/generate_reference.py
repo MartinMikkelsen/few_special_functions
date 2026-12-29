@@ -176,6 +176,42 @@ def bose_einstein_tables() -> None:
 # Debye functions
 
 
+def debye_near_singular(n, beta, x):
+    """D_n(beta, x) for beta next to n + 1, where t^(n-beta) defeats direct
+    quadrature: with that power's integral subtracted, and by parts."""
+    q = n + 1 - beta
+    g = lambda t: (t / mpmath.expm1(t)) ** beta if t else mpf(1)
+    dg = lambda t: beta * g(t) * (1 / t - 1 - 1 / mpmath.expm1(t))
+    inner = {mpf(1) / 2, mpf(3), mpf(12)} | ({1 / beta, 6 / beta} if beta > 5 else set())
+    points = [mpf(0)] + sorted(p for p in inner if p < x) + [x]
+    subtracted = x**q / q + mpmath.quad(lambda t: t ** (q - 1) * (g(t) - 1), points)
+    by_parts = (x**q * g(x) - mpmath.quad(lambda t: t**q * dg(t), points)) / q
+    agree(subtracted, by_parts, f"D_{n}({beta}, {x})", rel=mpf(10) ** -25)
+    return n / x**n * subtracted
+
+
+def debye_peaked(n, beta, x):
+    """D_n(beta, x) for large n and beta <= n, where the integrand has a narrow
+    peak: with breakpoints next to the peak, in t and in ln t. The integrand is
+    divided by its maximum, because mpmath.quad has an absolute tolerance."""
+    q = n + 1 - beta
+    log_f = lambda t: (q - 1) * mpmath.log(t) + beta * mpmath.log(t / mpmath.expm1(t))
+    # d/dt log_f = 0 at t = (n/beta) (1 - exp(-t)), which has a root t > 0 for n > beta.
+    peak = n / beta
+    for _ in range(200):
+        peak = n / beta * -mpmath.expm1(-peak)
+    top = log_f(min(peak, x))
+    width = 1 / mpmath.sqrt(beta)
+    inner = {peak * mpf(k) / 4 for k in range(1, 5)} | {peak + k * width for k in range(-8, 13, 2)}
+    points = [mpf(0)] + sorted(p for p in inner if 0 < p < x) + [x]
+    direct = mpmath.quad(lambda t: mpmath.exp(log_f(t) - top) if t else mpf(0), points)
+    logs = [mpmath.log(p) for p in points[1:]]
+    logs = [logs[0] - 150 / q, logs[0] - 30 / q, logs[0] - 5 / q] + logs
+    in_log = mpmath.quad(lambda y: mpmath.exp(y + log_f(mpmath.exp(y)) - top), logs)
+    agree(direct, in_log, f"D_{n}({beta}, {x})", rel=mpf(10) ** -25)
+    return n / x**n * direct * mpmath.exp(top)
+
+
 def debye_tables() -> None:
     ns = [0.5, 1.0, 2.0, 2.5, 3.0, 4.0]
     betas = [0.5, 1.0, 1.5, 2.0, 3.0]
@@ -190,7 +226,27 @@ def debye_tables() -> None:
                 f = lambda t: t**nn / mpmath.expm1(t) ** bb
                 value = nn / xx**nn * mpmath.quad(f, [0, xx])
                 rows.append([fmt_float(n), fmt_float(beta), fmt_float(x), fmt(value)])
+    # beta next to n (a weak end-point singularity of the integrand) and to n + 1.
+    for n in [0.25, 1.0, 2.0]:
+        for beta in [n - 0.02, n - 1e-3, n - 1e-6, n + 0.1, n + 0.7, n + 0.99,
+                     n + 1 - 3e-4, n + 1 - 1e-4, n + 1 - 1e-9, n + 1 - 1e-12]:
+            for x in [0.05, 1.0, 6.0, 40.0]:
+                value = debye_near_singular(mpf(n), mpf(beta), mpf(x))
+                rows.append([fmt_float(n), fmt_float(beta), fmt_float(x), fmt(value)])
     write("debye", "D_n(beta, x) = (n/x^n) int_0^x t^n/(exp(t)-1)^beta dt",
+          ["n", "beta", "x", "value"], rows)
+
+
+def debye_large_order_tables() -> None:
+    """Larger n: a narrow peak, or beta next to n + 1."""
+    rows = []
+    for n in [9.6, 30.0, 40.0, 100.0]:
+        for beta in [1.0, n / 2, n - 1, n + 0.3, n + 0.9, n + 0.99, n + 1 - 1e-6]:
+            for x in [0.05, 1.0, 6.0, 40.0]:
+                value = (debye_near_singular if beta > n else debye_peaked)(
+                    mpf(n), mpf(beta), mpf(x))
+                rows.append([fmt_float(n), fmt_float(beta), fmt_float(x), fmt(value)])
+    write("debye_large_order", "D_n(beta, x) = (n/x^n) int_0^x t^n/(exp(t)-1)^beta dt",
           ["n", "beta", "x", "value"], rows)
 
 
@@ -374,26 +430,28 @@ def pcf_uv(a, x):
 def parabolic_cylinder_tables() -> None:
     avals = [-10.0, -5.0, -3.3, -2.5, -1.0, -0.5, 0.0, 0.3, 0.5, 1.0, 1.7, 2.5, 5.0, 7.5, 10.0, 20.0]
     xvals = [-20.0, -10.0, -5.0, -2.0, -1.0, 0.0, 0.5, 1.0, 2.0, 5.0, 10.0]
+    points = [(a, x) for a in avals for x in xvals]
+    # a next to -1/2 and -3/2, where 1/2 + a, the exponent of the integral for U, tends to 0.
+    points += [(a, x) for a in (-0.4, -0.496, -0.4999, -0.49999999, -1.496, -1.4999) for x in (1.5, 3.0)]
     rows = []
-    for a in avals:
-        for x in xvals:
-            aa, xx = mpf(a), mpf(x)
-            u, v = pcf_uv(aa, xx)
-            agree(u, mpmath.pcfu(aa, xx, zeroprec=ZEROPREC), f"U({a}, {x})", rel=mpf(10) ** -25)
-            try:
-                agree(v, mpmath.pcfv(aa, xx, zeroprec=ZEROPREC), f"V({a}, {x})", rel=mpf(10) ** -25)
-            except ValueError:
-                pass  # pcfv does not converge here; the series form stands alone
-            if x < 0:
-                # DLMF 12.2.15 and 12.2.16 from the values at -x.
-                up, vp = pcf_uv(aa, -xx)
-                agree(u, -mpmath.sinpi(aa) * up + mpmath.pi * mpmath.rgamma(aa + mpf(1) / 2) * vp,
-                      f"U({a}, {x}) reflection", rel=mpf(10) ** -25, absolute=0)
-                agree(v, mpmath.cospi(aa) * mpmath.rgamma(mpf(1) / 2 - aa) * up + mpmath.sinpi(aa) * vp,
-                      f"V({a}, {x}) reflection", rel=mpf(10) ** -25, absolute=0)
-            du = mpmath.diff(lambda t: pcf_uv(aa, t)[0], xx)
-            dv = mpmath.diff(lambda t: pcf_uv(aa, t)[1], xx)
-            rows.append([fmt_float(a), fmt_float(x), fmt(u), fmt(du), fmt(v), fmt(dv)])
+    for a, x in points:
+        aa, xx = mpf(a), mpf(x)
+        u, v = pcf_uv(aa, xx)
+        agree(u, mpmath.pcfu(aa, xx, zeroprec=ZEROPREC), f"U({a}, {x})", rel=mpf(10) ** -25)
+        try:
+            agree(v, mpmath.pcfv(aa, xx, zeroprec=ZEROPREC), f"V({a}, {x})", rel=mpf(10) ** -25)
+        except ValueError:
+            pass  # pcfv does not converge here; the series form stands alone
+        if x < 0:
+            # DLMF 12.2.15 and 12.2.16 from the values at -x.
+            up, vp = pcf_uv(aa, -xx)
+            agree(u, -mpmath.sinpi(aa) * up + mpmath.pi * mpmath.rgamma(aa + mpf(1) / 2) * vp,
+                  f"U({a}, {x}) reflection", rel=mpf(10) ** -25, absolute=0)
+            agree(v, mpmath.cospi(aa) * mpmath.rgamma(mpf(1) / 2 - aa) * up + mpmath.sinpi(aa) * vp,
+                  f"V({a}, {x}) reflection", rel=mpf(10) ** -25, absolute=0)
+        du = mpmath.diff(lambda t: pcf_uv(aa, t)[0], xx)
+        dv = mpmath.diff(lambda t: pcf_uv(aa, t)[1], xx)
+        rows.append([fmt_float(a), fmt_float(x), fmt(u), fmt(du), fmt(v), fmt(dv)])
     write("parabolic_cylinder_uv", "U(a, x), V(a, x) (DLMF 12.2) and their x-derivatives",
           ["a", "x", "u", "du", "v", "dv"], rows)
 
@@ -415,13 +473,16 @@ def parabolic_cylinder_tables() -> None:
           ["a", "x", "w", "dw"], rows)
 
     rows = []
-    for nu in [-3.5, -1.0, 0.0, 1.0, 2.5, 5.0]:
-        for x in [-5.0, -2.0, -0.5, 0.0, 0.5, 1.0, 2.0, 5.0, 10.0]:
-            nn, xx = mpf(nu), mpf(x)
-            d = pcf_uv(-nn - mpf(1) / 2, xx)[0]
-            agree(d, mpmath.pcfd(nn, xx, zeroprec=ZEROPREC), f"D_{nu}({x})", rel=mpf(10) ** -25)
-            dd = mpmath.diff(lambda t: pcf_uv(-nn - mpf(1) / 2, t)[0], xx)
-            rows.append([fmt_float(nu), fmt_float(x), fmt(d), fmt(dd), fmt_float(sc.pbdv(nu, x)[0])])
+    points = [(nu, x) for nu in [-3.5, -1.0, 0.0, 1.0, 2.5, 5.0]
+              for x in [-5.0, -2.0, -0.5, 0.0, 0.5, 1.0, 2.0, 5.0, 10.0]]
+    # nu just below 0, 1 and 5.
+    points += [(nu, x) for nu in (-0.004, -1e-4, -1e-8, 0.996, 1 - 1e-6, 4.996) for x in (1.5, 3.0)]
+    for nu, x in points:
+        nn, xx = mpf(nu), mpf(x)
+        d = pcf_uv(-nn - mpf(1) / 2, xx)[0]
+        agree(d, mpmath.pcfd(nn, xx, zeroprec=ZEROPREC), f"D_{nu}({x})", rel=mpf(10) ** -25)
+        dd = mpmath.diff(lambda t: pcf_uv(-nn - mpf(1) / 2, t)[0], xx)
+        rows.append([fmt_float(nu), fmt_float(x), fmt(d), fmt(dd), fmt_float(sc.pbdv(nu, x)[0])])
     write("parabolic_cylinder_d", "D_nu(x) = U(-nu-1/2, x) and its x-derivative",
           ["nu", "x", "d", "dd", "scipy"], rows)
 
@@ -450,29 +511,33 @@ def whittaker_tables() -> None:
     # kappa -/+ mu - 1/2 a non-negative integer, where W reduces to a Laguerre
     # polynomial, occurs for example at (kappa, mu) = (1.5, 1.0), (2.0, 0.5),
     # (3.0, 1.5), (5.0, 2.5), (1.5, 0.0) and (1.2, -1.3).
-    for kappa in [-5.0, -2.0, -1.3, -0.5, 0.0, 0.5, 1.2, 1.5, 2.0, 3.0, 4.75, 5.0]:
-        for mu in [-1.3, 0.0, 0.25, 0.5, 1.0, 1.5, 2.3, 2.5, 3.5]:
-            for z in [0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 50.0, 100.0, 1e3]:
-                k, m, zz = mpf(kappa), mpf(mu), mpf(z)
-                # Degenerate parameters put exact zeros on the grid (M and W are
-                # proportional to 1 - z at kappa = 3/2, mu = 0).
-                wm = mpmath.whitm(k, m, zz, zeroprec=ZEROPREC)
-                dm = mpmath.diff(lambda t: mpmath.whitm(k, m, t, zeroprec=ZEROPREC), zz)
-                if whittaker_w_degenerate(k, m, zz) is None:
-                    ww = mpmath.whitw(k, m, zz)
-                    dw = mpmath.diff(lambda t: mpmath.whitw(k, m, t), zz)
-                else:
-                    ww = whittaker_w_degenerate(k, m, zz)
-                    dw = mpmath.diff(lambda t: whittaker_w_degenerate(k, m, t), zz)
-                    try:
-                        agree(ww, mpmath.whitw(k, m, zz), f"W({kappa}, {mu}, {z}) Laguerre form",
-                              rel=mpf(10) ** -25)
-                    except ValueError:
-                        pass  # whitw does not converge at the zeros of the polynomial
-                # Wronskian W{M, W} = -Gamma(1+2mu)/Gamma(1/2+mu-kappa) (DLMF section 13.14)
-                agree(wm * dw - dm * ww, -mpmath.gamma(1 + 2 * m) * mpmath.rgamma(mpf(1) / 2 + m - k),
-                      f"Wronskian M,W({kappa}, {mu}, {z})", rel=mpf(10) ** -25)
-                rows.append([fmt_float(kappa), fmt_float(mu), fmt_float(z), fmt(wm), fmt(dm), fmt(ww), fmt(dw)])
+    points = [(kappa, mu, z) for kappa in [-5.0, -2.0, -1.3, -0.5, 0.0, 0.5, 1.2, 1.5, 2.0, 3.0, 4.75, 5.0]
+              for mu in [-1.3, 0.0, 0.25, 0.5, 1.0, 1.5, 2.3, 2.5, 3.5]
+              for z in [0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 50.0, 100.0, 1e3]]
+    # 1/2 + mu - kappa, the exponent of the integral for W, next to 0 and -1.
+    points += [(mu + 0.5 + order - a, mu, z) for mu in (0.0, 0.5, 1.0) for order in (0, 1)
+               for a in (5e-3, 1e-4, 1e-8) for z in (0.1, 5.0)]
+    for kappa, mu, z in points:
+        k, m, zz = mpf(kappa), mpf(mu), mpf(z)
+        # Degenerate parameters put exact zeros on the grid (M and W are
+        # proportional to 1 - z at kappa = 3/2, mu = 0).
+        wm = mpmath.whitm(k, m, zz, zeroprec=ZEROPREC)
+        dm = mpmath.diff(lambda t: mpmath.whitm(k, m, t, zeroprec=ZEROPREC), zz)
+        if whittaker_w_degenerate(k, m, zz) is None:
+            ww = mpmath.whitw(k, m, zz)
+            dw = mpmath.diff(lambda t: mpmath.whitw(k, m, t), zz)
+        else:
+            ww = whittaker_w_degenerate(k, m, zz)
+            dw = mpmath.diff(lambda t: whittaker_w_degenerate(k, m, t), zz)
+            try:
+                agree(ww, mpmath.whitw(k, m, zz), f"W({kappa}, {mu}, {z}) Laguerre form",
+                      rel=mpf(10) ** -25)
+            except ValueError:
+                pass  # whitw does not converge at the zeros of the polynomial
+        # Wronskian W{M, W} = -Gamma(1+2mu)/Gamma(1/2+mu-kappa) (DLMF section 13.14)
+        agree(wm * dw - dm * ww, -mpmath.gamma(1 + 2 * m) * mpmath.rgamma(mpf(1) / 2 + m - k),
+              f"Wronskian M,W({kappa}, {mu}, {z})", rel=mpf(10) ** -25)
+        rows.append([fmt_float(kappa), fmt_float(mu), fmt_float(z), fmt(wm), fmt(dm), fmt(ww), fmt(dw)])
     write("whittaker", "M_{kappa,mu}(z), W_{kappa,mu}(z) (DLMF 13.14) and their z-derivatives",
           ["kappa", "mu", "z", "m", "dm", "w", "dw"], rows)
 
@@ -771,6 +836,19 @@ def struve_series(nu, x, sign):
         prec += lost + 60
 
 
+def struve_low_order_tables() -> None:
+    """Orders around (1/2, 1], where the integrand of DLMF 11.5.1 has an
+    algebraic singularity at the end point."""
+    rows = []
+    for nu in (0.51, 0.6, 0.75, 0.9, 0.99, 1.0, 1.01, 1.25):
+        for x in (1.0, 7.498942093324562, 20.0, 60.0, 150.0):
+            value = struve_series(nu, x, -1)
+            agree(value, mpmath.struveh(mpf(nu), mpf(x)), f"struve_h({nu}, {x})", rel=mpf(10) ** -22)
+            rows.append([fmt_float(nu), fmt_float(x), fmt(value), fmt_float(sc.struve(nu, x))])
+    write("struve_low_order", "H_nu(x) (DLMF 11.2.1) by direct summation; cross-checked by mpmath's struveh",
+          ["nu", "x", "h", "scipy_h"], rows)
+
+
 def struve_large_order_tables() -> None:
     """Large orders of both signs: below, at and above x = |nu|, overflow included."""
     points = [(nu, x) for nu in (-10000.0, -3000.25, -1000.0, -316.22776601683796, -100.5, -40.3)
@@ -959,6 +1037,7 @@ TABLES = {
     "fermi_dirac": fermi_dirac_tables,
     "bose_einstein": bose_einstein_tables,
     "debye": debye_tables,
+    "debye_large_order": debye_large_order_tables,
     "dawson": dawson_tables,
     "voigt": voigt_tables,
     "fresnel": fresnel_tables,
@@ -971,6 +1050,7 @@ TABLES = {
     "coulomb_auxiliary": coulomb_auxiliary_tables,
     "mathieu": mathieu_tables,
     "struve": struve_tables,
+    "struve_low_order": struve_low_order_tables,
     "struve_large_order": struve_large_order_tables,
     "jahnke_emden": jahnke_emden_tables,
 }

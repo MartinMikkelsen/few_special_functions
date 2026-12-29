@@ -13,7 +13,7 @@
 //! | Method | Stops when | Cap |
 //! |---|---|---|
 //! | Power series at small `\|x\|` | three successive terms below `ε` of the sums | 10 000 terms |
-//! | Quadrature of the integral representation of `U` | absolute error `3e-12` to `3e-14` | 20 000 subintervals |
+//! | Quadrature of the integral representation of `U` | absolute error of the scaled integral `4 ε`, or `ε` times the size of its exponent, or relative error `32 ε` | 20 000 subintervals |
 //! | Taylor-series integration of the differential equation | after a step count set by `a` and `x` | 2 000 000 steps |
 //! | Recurrence in `a` for `U` at `a < −1/2` | after `⌊−1/2 − a⌋ + 1` steps | 100 000 steps |
 //!
@@ -24,7 +24,7 @@
 
 use crate::SpecialError;
 use crate::error::iteration_cap;
-use crate::numerics::{integrate, log_gamma_complex};
+use crate::numerics::{integrate, integrate_power_singularity, log_gamma_complex};
 use num_complex::Complex64;
 use std::f64::consts::{LN_2, PI};
 
@@ -239,57 +239,58 @@ fn u_integral_scaled(a: f64, x: f64) -> Result<(f64, f64), SpecialError> {
                 (normalization - x * t - t * t / 2.0 + (alpha - 1.0) * t.ln()).exp()
             }
         };
-        let value = integrate(kernel, 0.0, upper, 3e-12, MAX_QUADRATURE_INTERVALS, FAMILY)?;
+        // The terms of the exponent are of the size of L and ln Γ(α) and cancel, so
+        // the integrand carries a rounding error of this size.
+        let tolerance = f64::EPSILON * (log_scale(a, x).abs() + libm::lgamma(alpha).abs()).max(4.0);
+        let value = integrate(
+            kernel,
+            0.0,
+            upper,
+            tolerance,
+            MAX_QUADRATURE_INTERVALS,
+            FAMILY,
+        )?;
         let derivative = integrate(
             |t| -(x / 2.0 + t) * kernel(t),
             0.0,
             upper,
-            1e-10,
+            tolerance * (x / 2.0 + saddle).max(1.0),
             MAX_QUADRATURE_INTERVALS,
             FAMILY,
         )?;
         return Ok((value, derivative));
     }
-    let m = alpha.min(1.0);
-    let saddle = ((x * x + 4.0 * (a - 0.5).max(0.0)).sqrt() - x) / 2.0;
-    let t_scale = saddle.max(1.0);
-    let evaluate = |v: f64, derivative: bool| {
-        if v == 0.0 {
-            if alpha == m {
-                let base = normalization + alpha * t_scale.ln() - m.ln();
-                return if derivative {
-                    -x / 2.0 * base.exp()
-                } else {
-                    base.exp()
-                };
-            }
-            return 0.0;
-        }
-        if v == 1.0 {
-            return 0.0;
-        }
-        let s = v.powf(1.0 / m);
-        let t = t_scale * s / (1.0 - s);
-        let log_jacobian = t_scale.ln() - m.ln() + (1.0 - m) * s.ln() - 2.0 * (-s).ln_1p();
-        let base =
-            (normalization - x * t - t * t / 2.0 + (alpha - 1.0) * t.ln() + log_jacobian).exp();
-        if derivative {
-            -(x / 2.0 + t) * base
-        } else {
-            base
-        }
-    };
-    let quadrature = |derivative: bool| {
-        integrate(
-            |v| evaluate(v, derivative),
-            0.0,
-            1.0,
-            3e-14,
-            MAX_QUADRATURE_INTERVALS,
-            FAMILY,
-        )
-    };
-    Ok((quadrature(false)?, quadrature(true)?))
+    // 0 < α ≤ 1: the integrand is t^{α−1} exp(−xt − t²/2), singular at t = 0
+    // and below 1e-19 beyond `upper`.
+    let h = |t: f64| -t * (x + t / 2.0);
+    let upper = 90.0 / (x + (x * x + 90.0).sqrt());
+    let value = integrate_power_singularity(
+        alpha,
+        h,
+        1.0 / (1.0 + x),
+        upper,
+        1e-15,
+        MAX_QUADRATURE_INTERVALS,
+        FAMILY,
+    )?;
+    // ∫ t^α exp(h(t)) dt with t = w⁴, for U' = −x/2 U − α U(a + 1, x).
+    let shifted = integrate(
+        |w| {
+            let w2 = w * w;
+            4.0 * w.powf(4.0 * alpha + 3.0) * h(w2 * w2).exp()
+        },
+        0.0,
+        upper.sqrt().sqrt(),
+        1e-16,
+        MAX_QUADRATURE_INTERVALS,
+        FAMILY,
+    )?;
+    // Γ(α) = Γ(1 + α)/α
+    let factor = (log_scale(a, x) - x * x / 4.0 - libm::lgamma(1.0 + alpha)).exp();
+    Ok((
+        factor * value,
+        -factor * (x / 2.0 * value + alpha * shifted),
+    ))
 }
 
 /// `U` scaled back by `exp(-L(a, x))` from [`u_integral_scaled`].

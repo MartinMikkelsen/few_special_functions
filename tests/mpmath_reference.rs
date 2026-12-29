@@ -82,6 +82,18 @@ fn debye_functions() {
         .run(&mut report, |row| {
             debye::debye_function(row.get("n"), row.get("beta"), row.get("x"))
         });
+    // The factor (scale/x)^n carries a rounding error proportional to n.
+    let table = table!("debye_large_order");
+    Check::new(
+        &table,
+        "D_n(beta, x), large n",
+        &["n", "beta", "x"],
+        "value",
+        1.5e-14,
+    )
+    .run(&mut report, |row| {
+        debye::debye_function(row.get("n"), row.get("beta"), row.get("x"))
+    });
     report.finish();
 }
 
@@ -315,6 +327,19 @@ fn struve_functions() {
         .parity("scipy_l")
         .run(&mut report, |row| {
             struve::struve_l(row.get("nu"), row.get("x"))
+        });
+    report.finish();
+}
+
+/// Orders around (1/2, 1], where the quadrature meets an end-point singularity.
+#[test]
+fn struve_functions_of_low_order() {
+    let table = table!("struve_low_order");
+    let mut report = Report::default();
+    Check::new(&table, "H_nu(x)", &["nu", "x"], "h", 5e-13)
+        .parity("scipy_h")
+        .run(&mut report, |row| {
+            struve::struve_h(row.get("nu"), row.get("x"))
         });
     report.finish();
 }

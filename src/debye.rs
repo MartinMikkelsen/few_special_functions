@@ -8,12 +8,13 @@
 //!
 //! The integral is evaluated by adaptive Gauss–Kronrod quadrature to a
 //! relative tolerance `max(tol, 8 ε)` (`tol = 1e-35` unless given), with at
-//! most 2000 subintervals unless given. Reaching the cap gives
-//! [`SpecialError::NoConvergence`] from the `*_checked` functions and NaN from
-//! the others.
+//! most 2000 subintervals unless given. For β > n the singular power
+//! `t^{n−β}` is integrated exactly and the rest in two parts, each with this
+//! cap. Reaching the cap gives [`SpecialError::NoConvergence`] from the
+//! `*_checked` functions and NaN from the others.
 
 use crate::SpecialError;
-use crate::numerics::integrate;
+use crate::numerics::{integrate, integrate_power_singularity};
 use std::num::NonZeroUsize;
 
 const FAMILY: &str = "debye";
@@ -189,6 +190,15 @@ pub fn debye_function_tol_checked(
     })
 }
 
+/// ln (t / (eᵗ − 1)) for 0 ≤ t ≤ 1/4 from its series −t/2 − Σ B₂ₖ t²ᵏ/(2k (2k)!).
+/// The logarithm itself has an absolute error of about ε, which is too large
+/// next to t = 0, where the integrand divides by a power of t.
+fn log_bose_series(t: f64) -> f64 {
+    let t2 = t * t;
+    let tail = 1.0 / 181_440.0 + t2 * (-1.0 / 9_676_800.0 + t2 / 479_001_600.0);
+    -t * (0.5 + t * (1.0 / 24.0 + t2 * (-1.0 / 2880.0 + t2 * tail)))
+}
+
 /// D_n(β, x) for finite `x > 0` and parameters in the domain.
 fn positive_argument(
     n: f64,
@@ -197,49 +207,86 @@ fn positive_argument(
     tol: f64,
     max_subintervals: usize,
 ) -> Result<f64, SpecialError> {
-    let q = n + 1.0 - beta;
-    let m = q.min(1.0);
-    let scale = x.min((n / beta).max(1.0));
-    let upper = (1.0 / (1.0 + scale / x)).powf(m);
-    let integrand = |v: f64| {
-        if v == 0.0 {
-            return if q == m { 1.0 } else { 0.0 };
+    // q = n + 1 − β with the rounding error of n + 1 added back: for β next to
+    // n + 1 the result is proportional to 1/q.
+    let sum = n + 1.0;
+    let rounding = if n > 1.0 {
+        1.0 - (sum - n)
+    } else {
+        n - (sum - 1.0)
+    };
+    let q = (sum - beta) + rounding;
+    if q <= 0.0 {
+        return Ok(f64::NAN); // β >= n + 1 before rounding: the integral diverges
+    }
+    let relative_tolerance = tol.max(8.0 * f64::EPSILON);
+    // ln (t / (eᵗ − 1))
+    let log_bose = |t: f64| {
+        if t <= 0.25 {
+            log_bose_series(t)
+        } else if t <= 1.0 {
+            (t / t.exp_m1()).ln()
+        } else {
+            t.ln() - t - (-(-t).exp_m1()).ln()
         }
-        let s = v.powf(1.0 / m);
+    };
+    if q < 1.0 {
+        // The integrand is t^{q−1} (t/(eᵗ − 1))^β, singular at t = 0. Beyond
+        // `cutoff` it is below 1e-20 of the integral.
+        let mut cutoff = 50.0 / beta;
+        for _ in 0..4 {
+            cutoff = (50.0 + (n + 1.0) * cutoff.max(1.0).ln()) / beta;
+        }
+        let integral = integrate_power_singularity(
+            q,
+            |t| beta * log_bose(t),
+            (1.0 / beta).min(1.0),
+            x.min(cutoff.max(1.0)),
+            relative_tolerance,
+            max_subintervals,
+            FAMILY,
+        )?;
+        let result = n / q * integral * x.powf(-n);
+        if result.is_finite() && result > 0.0 {
+            return Ok(result);
+        }
+        return Ok(((n / q).ln() + integral.ln() - n * x.ln()).exp());
+    }
+
+    // t = scale s/(1 − s) maps the range to a finite one.
+    let scale = x.min((n / beta).max(1.0));
+    let upper = 1.0 / (1.0 + scale / x);
+    let integrand = |s: f64| {
+        if s == 0.0 {
+            return if q == 1.0 { 1.0 } else { 0.0 };
+        }
         let ratio = s / (1.0 - s);
         let t = scale * ratio;
         if t.is_infinite() {
             return 0.0;
         }
-        let log_bose = if t == 0.0 {
+        let log_power = if q == 1.0 {
             0.0
-        } else if t <= 1.0 {
-            (t / t.exp_m1()).ln()
         } else {
-            t.ln() - t - (-(-t).exp_m1()).ln()
+            (q - 1.0) * ratio.ln()
         };
-        let log_power = if q == m { 0.0 } else { (q - m) * ratio.ln() };
-        (log_power - (m + 1.0) * (-s).ln_1p() + beta * log_bose).exp()
+        (log_power - 2.0 * (-s).ln_1p() + beta * log_bose(t)).exp()
     };
-    let relative_tolerance = tol.max(8.0 * f64::EPSILON);
-    let integral = integrate(
-        integrand,
-        0.0,
-        upper,
-        relative_tolerance,
-        max_subintervals,
-        FAMILY,
-    )?;
+    let quadrature =
+        |tolerance: f64| integrate(integrand, 0.0, upper, tolerance, max_subintervals, FAMILY);
+    let mut integral = quadrature(relative_tolerance)?;
+    // `integrate` takes an absolute tolerance. For large n the integral is small,
+    // and its narrow peak may be missed at first.
+    if integral < 0.1 {
+        integral = quadrature(relative_tolerance * integral)?;
+    }
 
-    let result = (n / m) * integral * scale.powf(1.0 - beta) * (scale / x).powf(n);
+    let result = n * integral * scale.powf(1.0 - beta) * (scale / x).powf(n);
     if result.is_finite() && result > 0.0 {
         return Ok(result);
     }
 
-    Ok(
-        ((n / m).ln() + (1.0 - beta) * scale.ln() + n * (scale.ln() - x.ln()) + integral.ln())
-            .exp(),
-    )
+    Ok((n.ln() + (1.0 - beta) * scale.ln() + n * (scale.ln() - x.ln()) + integral.ln()).exp())
 }
 
 #[cfg(test)]
@@ -250,6 +297,26 @@ mod tests {
     fn at_zero() {
         assert_eq!(debye_function(1.0, 1.0, 0.0), 1.0);
         assert_eq!(debye_function(3.0, 2.0, 0.0), f64::INFINITY);
+    }
+
+    /// Large β multiplies the rounding error of ln (t/(eᵗ − 1)) at small t.
+    #[test]
+    fn beta_just_below_n_plus_one_converges() {
+        for n in [9.6, 15.0, 30.0, 40.0, 100.0, 300.0] {
+            for q in [0.5, 0.1, 0.03, 0.01, 1e-3, 1e-6] {
+                for x in [0.1, 1.0, 10.0] {
+                    let value = debye_function_checked(n, n + 1.0 - q, x);
+                    assert!(value.is_ok_and(|v| v > 0.0), "n = {n}, q = {q}, x = {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn log_bose_series_joins_the_logarithm() {
+        let t: f64 = 0.25;
+        let logarithm = (t / t.exp_m1()).ln();
+        assert!((log_bose_series(t) - logarithm).abs() < 4.0 * f64::EPSILON);
     }
 
     #[test]
