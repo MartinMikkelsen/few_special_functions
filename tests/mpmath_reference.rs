@@ -157,6 +157,7 @@ fn marcum_q_function() {
     for (table, tolerance) in [
         (table!("marcum_q_db"), 1e-13),
         (table!("marcum_q_db_large_order"), 5e-13),
+        (table!("marcum_q_db_large_argument"), 5e-13),
     ] {
         let inputs = &["m", "a", "b"];
         Check::new(&table, "dQ_M/db", inputs, "value", tolerance).run(&mut report, |row| {

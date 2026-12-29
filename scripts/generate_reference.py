@@ -386,6 +386,10 @@ def marcum_q_tables() -> None:
     marcum_q_db_table("marcum_q_db", points)
     marcum_q_db_table("marcum_q_db_large_order", [
         (m, a, b) for m in (20, 50, 100, 135, 200) for a in (1e-12, 0.01, 0.1, 2.0, 15.0) for b in (0.5, 5.0, 20.0, 30.0)])
+    # a b > 700, at orders on both sides of sqrt(a b) and above a b.
+    marcum_q_db_table("marcum_q_db_large_argument", [
+        (m, a, b) for m in (1, 2, 5, 20, 30, 50, 80, 130, 400, 1000)
+        for a, b in ((30.0, 30.0), (26.5, 27.0), (20.0, 45.0), (45.0, 40.0), (100.0, 103.0))])
 
 
 def marcum_q_db_table(name, points) -> None:
