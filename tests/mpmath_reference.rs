@@ -238,6 +238,23 @@ fn whittaker_functions() {
         });
     }
 
+    let table = table!("whittaker_near_terminating");
+    let cases: [(&str, &str, Real3); 4] = [
+        ("W(kappa, mu, z)", "w", whittaker::whittaker_w),
+        ("dW/dz", "dw", whittaker::d_whittaker_w),
+        ("W (complex)", "w", |k, m, z| {
+            whittaker::whittaker_w_complex(k.into(), m.into(), z.into()).re
+        }),
+        ("dW/dz (complex)", "dw", |k, m, z| {
+            whittaker::d_whittaker_w_complex(k.into(), m.into(), z.into()).re
+        }),
+    ];
+    for (quantity, expected, function) in cases {
+        Check::new(&table, quantity, inputs, expected, 1e-12).run(&mut report, |row| {
+            function(row.get("kappa"), row.get("mu"), row.get("z"))
+        });
+    }
+
     let table = table!("whittaker_complex");
     let inputs = &["kappa_re", "kappa_im", "mu_re", "mu_im", "z_re", "z_im"];
     let cases: [(&str, &str, f64, Complex3); 4] = [

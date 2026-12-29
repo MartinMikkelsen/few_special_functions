@@ -606,8 +606,9 @@ fn w_terminating(kappa: f64, mu: f64, z: f64, order: usize) -> (f64, f64) {
 /// The order `N` of [`w_terminating`] if `kappa - mu - 1/2` is a non-negative
 /// integer no larger than [`MAX_TERMINATING_ORDER`].
 fn terminating_order(kappa: f64, mu: f64) -> Option<usize> {
-    let order = kappa - mu - 0.5;
-    (order >= 0.0 && order == order.round() && order <= MAX_TERMINATING_ORDER as f64)
+    let (a, error) = half_plus_difference(mu.into(), kappa.into());
+    let order = -a.re;
+    (is_nonpositive_integer(a) && error.re == 0.0 && order <= MAX_TERMINATING_ORDER as f64)
         .then_some(order as usize)
 }
 
@@ -619,7 +620,7 @@ fn terminating_order(kappa: f64, mu: f64) -> Option<usize> {
 /// tolerance is relative to an O(1) quantity. For `a <= 1` the `u^{a-1}`
 /// endpoint singularity is integrated separately.
 fn w_real_integral(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
-    let a = mu - kappa + 0.5;
+    let a = half_plus_difference(mu.into(), kappa.into()).0.re;
     debug_assert!(a > 0.0);
     let power = mu + kappa - 0.5;
     // The integrand peaks below `size` with a width of at most about sqrt(size).
@@ -677,7 +678,7 @@ fn w_real_value(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
     {
         return Ok(value.value.re);
     }
-    let a = 0.5 + mu - kappa;
+    let a = half_plus_difference(mu.into(), kappa.into()).0.re;
     if a > 0.0 {
         return w_real_integral(kappa, mu, z);
     }
@@ -692,8 +693,12 @@ fn w_real(kappa: f64, mu: f64, z: f64) -> Result<(f64, f64), SpecialError> {
         return Ok(w_terminating(kappa, mu, z, order));
     }
     let value = w_real_value(kappa, mu, z)?;
+    let a = half_plus_difference(mu.into(), kappa.into()).0.re;
+    if a <= 0.0 {
+        let derivative = w_value(kappa.into(), mu.into(), z.into(), true)?;
+        return Ok((value, derivative.re));
+    }
     // DLMF section 13.15: W' = (-1/2 + (mu + 1/2)/z) W - a W_{kappa-1/2, mu+1/2} / sqrt(z).
-    let a = 0.5 + mu - kappa;
     let shifted = w_real_value(kappa - 0.5, mu + 0.5, z)?;
     Ok((
         value,
