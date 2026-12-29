@@ -576,6 +576,32 @@ def whittaker_complex_tables() -> None:
            "w_re", "w_im", "dw_re", "dw_im"], rows)
 
 
+def whittaker_w_complex_large_tables() -> None:
+    """W for larger parameters, where no single method is accurate everywhere."""
+    rows = []
+    for kappa, mu in (((20.3, 0.0), (8.0, 0.0)), ((34.3, 0.0), (10.0, 0.0)), ((11.5, -3.0), (6.2, 1.8)),
+                      ((25.6, 0.0), (12.38, 0.0)), ((-20.0, 5.0), (12.5, 0.0)), ((30.0, 6.0), (-20.0, 2.0))):
+        for z in ((0.1, 0.05), (-0.5, 0.2), (-3.0, 2.0), (2.0, -6.0), (15.0, 12.0)):
+            k, m, zz = mpc(*kappa), mpc(*mu), mpc(*z)
+            w = mpmath.whitw(k, m, zz)
+            # DLMF section 13.15
+            dw = (mpf(1) / 2 - k / zz) * w - mpmath.whitw(k + 1, m, zz) / zz
+            # DLMF 13.14.3 and 13.3.22, with U from its expression in M next to integer 2 mu
+            m1 = m + mpf(10) ** -30
+            a, b = mpf(1) / 2 + m1 - k, 1 + 2 * m1
+            with mpmath.workdps(120):
+                u, up = [mpmath.gamma(1 - q) * mpmath.rgamma(p - q + 1) * mpmath.hyp1f1(p, q, zz)
+                         + mpmath.gamma(q - 1) * mpmath.rgamma(p) * zz ** (1 - q)
+                         * mpmath.hyp1f1(p - q + 1, 2 - q, zz) for p, q in ((a, b), (a + 1, b + 1))]
+                scale = mpmath.exp(-zz / 2) * zz ** (m1 + mpf(1) / 2)
+                w1, dw1 = scale * u, scale * (((m1 + mpf(1) / 2) / zz - mpf(1) / 2) * u - a * up)
+            agree(w, w1, f"W({kappa}, {mu}, {z})", rel=mpf(10) ** -25)
+            agree(dw, dw1, f"dW({kappa}, {mu}, {z})", rel=mpf(10) ** -25)
+            rows.append([*map(fmt_float, (*kappa, *mu, *z)), *complex_cols(w), *complex_cols(dw)])
+    write("whittaker_w_complex_large", "W_{kappa,mu}(z) on the principal branch and its z-derivative",
+          ["kappa_re", "kappa_im", "mu_re", "mu_im", "z_re", "z_im", "w_re", "w_im", "dw_re", "dw_im"], rows)
+
+
 # ----------------------------------------------------------------------------
 # Coulomb wave functions
 
@@ -1068,6 +1094,7 @@ TABLES = {
     "parabolic_cylinder": parabolic_cylinder_tables,
     "whittaker": whittaker_tables,
     "whittaker_complex": whittaker_complex_tables,
+    "whittaker_w_complex_large": whittaker_w_complex_large_tables,
     "coulomb": coulomb_tables,
     "coulomb_low_order": coulomb_low_order_tables,
     "coulomb_complex": coulomb_complex_tables,

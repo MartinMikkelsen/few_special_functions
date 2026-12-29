@@ -131,22 +131,25 @@ pub(crate) fn kummer_m(
         return Ok(COMPLEX_NAN);
     }
     if z.re < 0.0 {
-        return Ok(z.exp() * kummer_m_series(b - a, NO_OFFSET, b, -z, family)?);
+        return Ok(z.exp() * kummer_m_series(b - a, NO_OFFSET, b, -z, family)?.0);
     }
-    kummer_m_series(a, NO_OFFSET, b, z, family)
+    Ok(kummer_m_series(a, NO_OFFSET, b, z, family)?.0)
 }
 
 const NO_OFFSET: Complex64 = Complex64::new(0.0, 0.0);
 
 /// The power series of [`kummer_m`] without the transformation, for `M(a +
-/// a_offset, b, z)` with an offset of the order of the rounding error of `a`.
+/// a_offset, b, z)` with an offset of the order of the rounding error of `a`,
+/// and the size of its terms: the larger of the moduli of the largest term and
+/// of the sum.
 pub(crate) fn kummer_m_series(
     a: Complex64,
     a_offset: Complex64,
     b: Complex64,
     z: Complex64,
     family: &'static str,
-) -> Result<Complex64, SpecialError> {
+) -> Result<(Complex64, f64), SpecialError> {
+    let mut peak = 1.0_f64;
     let mut sum = Complex64::new(1.0, 0.0);
     let mut compensation = Complex64::new(0.0, 0.0);
     let mut term = Complex64::new(1.0, 0.0);
@@ -155,6 +158,7 @@ pub(crate) fn kummer_m_series(
     for index in 1..=max_terms {
         let previous = (index - 1) as f64;
         term *= (a + previous + a_offset) * z / ((b + previous) * index as f64);
+        peak = peak.max(term.norm());
 
         let corrected = term - compensation;
         let next = sum + corrected;
@@ -164,7 +168,7 @@ pub(crate) fn kummer_m_series(
         // need not be small.
         let past_small_divisors = b.re + previous > 0.0 || term == Complex64::new(0.0, 0.0);
         if past_small_divisors && term.norm() <= 4.0 * f64::EPSILON * sum.norm().max(1.0) {
-            return Ok(sum);
+            return Ok((sum, peak.max(sum.norm())));
         }
     }
     Err(SpecialError::no_convergence(family, max_terms))
@@ -410,12 +414,14 @@ fn tricomi_u_asymptotic(
 /// Advances a solution of Kummer's equation `z w″ + (b − z) w′ − a w = 0`
 /// from `z` to `z (1 + ratio)` by its Taylor series at `z`. The solution is given
 /// and returned as `(w, z w′)`, which overflows no earlier than `w` itself as
-/// `z → 0`. A result that overflows is returned as it is.
+/// `z → 0`. A result that overflows is returned as it is. The series stops when
+/// its terms fall below `tolerance` of the sum.
 fn advance_kummer_equation(
     (a, b): (Complex64, Complex64),
     z: Complex64,
     ratio: Complex64,
     (value, scaled_derivative): (Complex64, Complex64),
+    tolerance: f64,
     family: &'static str,
 ) -> Result<(Complex64, Complex64), SpecialError> {
     // `current` and `next` are w⁽ⁿ⁾ stepⁿ/n! for consecutive n.
@@ -436,8 +442,8 @@ fn advance_kummer_equation(
         if !all_finite(&[sum, derivative_sum]) {
             return Ok((sum, derivative_sum));
         }
-        if next.norm() <= f64::EPSILON / 4.0 * sum.norm()
-            && derivative_term.norm() <= f64::EPSILON / 4.0 * derivative_sum.norm()
+        if next.norm() <= tolerance * sum.norm()
+            && derivative_term.norm() <= tolerance * derivative_sum.norm()
         {
             small_terms += 1;
             if small_terms == 2 {
@@ -451,6 +457,52 @@ fn advance_kummer_equation(
         family,
         MAX_TRICOMI_TAYLOR_TERMS,
     ))
+}
+
+/// Growth of the relative error of a solution of a linear recurrence or
+/// differential equation of second order along its path.
+///
+/// The solution is a vector of two components. At each step the caller also
+/// advances the vector [`across`](Self::across) it, which has the same norm. What
+/// this becomes shows how much of an earlier error the step passes on, along the
+/// solution and across it.
+pub(crate) struct ErrorGrowth {
+    along: f64,
+    across: f64,
+}
+
+impl ErrorGrowth {
+    pub(crate) fn new() -> Self {
+        Self {
+            along: 0.0,
+            across: 1.0,
+        }
+    }
+
+    /// The vector orthogonal to `(p, q)` with the same norm.
+    pub(crate) fn across((p, q): (Complex64, Complex64)) -> (Complex64, Complex64) {
+        (-q.conj(), p.conj())
+    }
+
+    /// Records a step from some `w` to `solution` and from `across(w)` to `other`.
+    pub(crate) fn record(
+        &mut self,
+        solution: (Complex64, Complex64),
+        other: (Complex64, Complex64),
+    ) {
+        // Normalized first, as the squares can underflow.
+        let norm = solution.0.norm().max(solution.1.norm());
+        let (p, q) = (solution.0 / norm, solution.1 / norm);
+        let (r, s) = (other.0 / norm, other.1 / norm);
+        let square = p.norm_sqr() + q.norm_sqr();
+        self.along += self.across * (p.conj() * r + q.conj() * s).norm() / square;
+        self.across = (self.across * (p * s - q * r).norm() / square).max(1.0);
+    }
+
+    /// The relative error of the solution, in units of the error of one step.
+    pub(crate) fn loss(&self) -> f64 {
+        self.along + self.across
+    }
 }
 
 /// The argument of the ray along which [`tricomi_u`] integrates inward.
@@ -502,26 +554,31 @@ pub(crate) fn tricomi_u(
     z: Complex64,
     family: &'static str,
 ) -> Result<Complex64, SpecialError> {
-    Ok(tricomi_u_with_derivative(a, b, z, family)?.0)
+    Ok(tricomi_u_with_loss(a, b, z, family)?.0)
 }
 
-/// [`tricomi_u`] and `z dU/dz`.
-pub(crate) fn tricomi_u_with_derivative(
+/// `U(a, b, z)`, `z dU/dz`, and the factor by which rounding errors grow
+/// relative to `U` on the path (see [`ErrorGrowth`]).
+pub(crate) fn tricomi_u_with_loss(
     a: Complex64,
     b: Complex64,
     z: Complex64,
     family: &'static str,
-) -> Result<(Complex64, Complex64), SpecialError> {
+) -> Result<(Complex64, Complex64, f64), SpecialError> {
     if !all_finite(&[a, b, z]) || z == Complex64::new(0.0, 0.0) {
-        return Ok((COMPLEX_NAN, COMPLEX_NAN));
+        return Ok((COMPLEX_NAN, COMPLEX_NAN, f64::INFINITY));
     }
     if b.re < 1.0 {
         let power = z.powc(1.0 - b);
-        let (value, derivative) = tricomi_u_with_derivative(a - b + 1.0, 2.0 - b, z, family)?;
-        return Ok((power * value, power * ((1.0 - b) * value + derivative)));
+        let (value, derivative, loss) = tricomi_u_with_loss(a - b + 1.0, 2.0 - b, z, family)?;
+        return Ok((
+            power * value,
+            power * ((1.0 - b) * value + derivative),
+            loss,
+        ));
     }
-    if let Some(solution) = tricomi_u_asymptotic(a, b, z) {
-        return Ok(solution);
+    if let Some((value, derivative)) = tricomi_u_asymptotic(a, b, z) {
+        return Ok((value, derivative, 1.0));
     }
 
     let max_steps = iteration_cap(MAX_TRICOMI_STEPS);
@@ -547,19 +604,25 @@ pub(crate) fn tricomi_u_with_derivative(
     // The Taylor series converges for steps shorter than |z|; the parameters
     // in the denominator keep its terms from growing before they decrease.
     let longest_step = |position: f64| (position / (4.0 + a.norm() + b.norm())).min(1.0);
+    // For the error growth, w and z w′ are scaled to comparable size.
+    let scale = 1.0 + a.norm() + b.norm();
+    let mut growth = ErrorGrowth::new();
+    let mut advance = |from: Complex64, ratio: Complex64, (w, d): (Complex64, Complex64)| {
+        let next =
+            advance_kummer_equation((a, b), from, ratio, (w, d), f64::EPSILON / 4.0, family)?;
+        let (v, e) = ErrorGrowth::across((w, d / scale));
+        let (v, e) = advance_kummer_equation((a, b), from, ratio, (v, e * scale), 0.05, family)?;
+        growth.record((next.0, next.1 / scale), (v, e / scale));
+        Ok::<_, SpecialError>(next)
+    };
     let mut steps = 0_usize;
     while position > radius {
         if steps == max_steps {
             return Err(SpecialError::no_convergence(family, max_steps));
         }
         let next = (position - longest_step(position)).max(radius);
-        solution = advance_kummer_equation(
-            (a, b),
-            position * direction,
-            Complex64::new((next - position) / position, 0.0),
-            solution,
-            family,
-        )?;
+        let ratio = Complex64::new((next - position) / position, 0.0);
+        solution = advance(position * direction, ratio, solution)?;
         position = next;
         steps += 1;
     }
@@ -572,9 +635,11 @@ pub(crate) fn tricomi_u_with_derivative(
     let ratio = Complex64::from_polar(1.0, angle / arc_steps) - 1.0;
     for index in 0..arc_steps as usize {
         let from = Complex64::from_polar(radius, ray + angle * index as f64 / arc_steps);
-        solution = advance_kummer_equation((a, b), from, ratio, solution, family)?;
+        solution = advance(from, ratio, solution)?;
     }
-    Ok(solution)
+    let (value, derivative) = solution;
+    let loss = growth.loss() * value.norm().max(derivative.norm() / scale) / value.norm();
+    Ok((value, derivative, loss))
 }
 
 /// Riemann zeta function for real `s`; NaN at the pole `s = 1`.

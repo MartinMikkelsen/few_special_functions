@@ -247,6 +247,17 @@ fn whittaker_functions() {
             function(row.complex("kappa"), row.complex("mu"), row.complex("z"))
         });
     }
+
+    let table = table!("whittaker_w_complex_large");
+    let cases: [(&str, &str, Complex3); 2] = [
+        ("W (complex)", "w", whittaker::whittaker_w_complex),
+        ("dW/dz (complex)", "dw", whittaker::d_whittaker_w_complex),
+    ];
+    for (quantity, expected, function) in cases {
+        Check::new(&table, quantity, inputs, expected, 1e-11).run_complex(&mut report, |row| {
+            function(row.complex("kappa"), row.complex("mu"), row.complex("z"))
+        });
+    }
     report.finish();
 }
 
