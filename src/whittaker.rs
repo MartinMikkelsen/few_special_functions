@@ -957,13 +957,17 @@ pub fn whittaker_w_checked(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialEr
 ///
 /// # Accuracy
 ///
-/// Measured against mpmath at random points with `|z| ≤ 60`:
+/// Measured against mpmath at random points with `|z|` uniform up to 60:
 ///
 /// - for real `kappa` and `mu` with `|kappa| ≤ 5` and `|mu| ≤ 5`, and for complex
-///   ones with `|Re kappa| ≤ 2` and `|Re mu| ≤ 3`, relative error below 2e-12;
-/// - for `|Re kappa| ≤ 40`, `|Re mu| ≤ 30` and imaginary parts up to 10, 99% of
-///   the errors are below 1e-11, but about 0.4% are above 1e-8, and single
-///   values with `|kappa|` above about 20 have no correct digits.
+///   ones with `|Re kappa| ≤ 6`, `|Re mu| ≤ 3` and imaginary parts up to 2 and 1,
+///   relative error below 2e-12;
+/// - for `|Re kappa| ≤ 10`, `|Re mu| ≤ 10` and imaginary parts up to 5, 0.6% of
+///   the errors are above 1e-11, and the largest is 5e-9;
+/// - for `|Re kappa| ≤ 40`, `|Re mu| ≤ 30` and imaginary parts up to 10, 8% of
+///   the errors are above 1e-11 and 4% above 1e-8. About 1% of the values are
+///   completely wrong, mostly for `|z| > 30`; for `|z| < 10` the largest error is
+///   8e-5.
 ///
 /// Returns NaN unless the arguments are finite and `z != 0`.
 ///
