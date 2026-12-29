@@ -159,6 +159,13 @@ fn marcum_q_function() {
         marcum_q::marcum_q(row.get("mu"), row.get("a"), row.get("b"))
     });
 
+    // At mu > 135 between the two limits in b, Q comes from a sum of about 10 a
+    // incomplete gamma functions, whose errors add up.
+    let table = table!("marcum_q_large_order");
+    Check::new(&table, "Q_mu(a, b)", &["mu", "a", "b"], "value", 1e-11).run(&mut report, |row| {
+        marcum_q::marcum_q(row.get("mu"), row.get("a"), row.get("b"))
+    });
+
     // At large M the error is that of the exponent, whose terms are of order M ln b.
     for (table, tolerance) in [
         (table!("marcum_q_db"), 1e-13),
