@@ -257,8 +257,12 @@ def debye_large_order_tables() -> None:
 def dawson_tables() -> None:
     xs = [1e-10, 1e-5, 0.01, 0.1, 0.5, 0.9, 0.924, 1.0, 1.5, 2.0, 3.0, 5.0, 7.0,
           10.0, 20.0, 50.0, 100.0, 1e3, 1e5, 1e10]
+    xs += [-v for v in xs[::3]]
+    # Both sides of every switch in src/dawson.rs.
+    boundaries = [1 + i / 4 for i in range(17)] + [math.sqrt(100 / i) for i in (3, 2, 1)] + [2.0**26]
+    xs += [x for b in boundaries for x in (math.nextafter(b, 0), b, math.nextafter(b, math.inf)) if x not in xs]
     rows = []
-    for x in xs + [-v for v in xs[::3]]:
+    for x in xs:
         xx = mpf(x)
         value = mpmath.sqrt(mpmath.pi) / 2 * mpmath.exp(-xx**2) * mpmath.erfi(xx)
         if abs(x) < 10:

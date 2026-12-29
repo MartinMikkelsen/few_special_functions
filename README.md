@@ -133,7 +133,7 @@ function, its error on the same points is shown for comparison.
 | `bose_einstein_integral`, `_norm` | k ∈ [−4.5, 4.5], η ∈ [−50, 0] | 1.1e-15 | — |
 | `debye_function` | n ∈ [0.25, 4], β ∈ [0.23, 3], β ≤ n + 1 − 1e-12, x ∈ [1e-3, 40] | 1.4e-15 | — |
 | `debye_function` | n ∈ {9.6, 30, 40, 100}, β ∈ [1, n + 1 − 1e-6], x ∈ [0.05, 40] | 7.2e-15 | — |
-| `dawson` | \|x\| ∈ [1e-10, 1e10] | 9.5e-16 | 8.3e-16 |
+| `dawson` | \|x\| ∈ [1e-10, 1e10] | 2.2e-16 | 8.3e-16 |
 | `voigt` | \|x\| ≤ 10⁶, y ∈ [0, 10³] | 1.2e-15 | 7.2e-15 |
 | `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1e3] | 7.1e-14 | 4.7e-16 |
 | `fresnel_c_complex`, `fresnel_s_complex`, `fresnel_e_complex` | \|z\| ≤ 6.5 | 3.7e-14 | — |

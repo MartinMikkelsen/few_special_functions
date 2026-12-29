@@ -1,7 +1,8 @@
 // Ported from the Julia test suite (test/test_Dawson.jl) of
 // FewSpecialFunctions.jl. Type-genericity cases (Float32/BigFloat/Rational)
-// are omitted because the Rust port is f64-only; the region tests that poke the
-// private `_dawson_*` helpers live in the unit tests inside src/dawson.rs.
+// are omitted because the Rust port is f64-only, and so are the tests of the
+// private `_dawson_*` helpers, which this crate does not have. The mpmath table
+// in tests/reference/dawson.tsv covers every interval of src/dawson.rs.
 
 use few_special_functions::dawson::dawson;
 
