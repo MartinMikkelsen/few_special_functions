@@ -237,7 +237,10 @@ fn taylor_step(
             && derivative_term.abs() <= 0.25 * f64::EPSILON * derivative.abs()
         {
             quiet += 1;
-            if quiet == 2 {
+            // The recurrence reaches back four coefficients, so only four
+            // small terms in a row show that the later ones are small. Two in a
+            // row can vanish by themselves, as at ell = -1/2, eta = 1/2.
+            if quiet == 4 {
                 return Ok((value, derivative));
             }
         } else {
