@@ -276,35 +276,53 @@ def marcum_q_tables() -> None:
     mus = [0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 25.0]
     avals = [0.0, 0.1, 1.0, 2.0, 5.0, 10.0, 30.0]
     bvals = [0.0, 0.1, 1.0, 2.0, 5.0, 10.0, 30.0]
+    points = [(mu, a, b) for mu in mus for a in avals for b in bvals]
+    # One term of the large-xi expansion vanishes where b/a = (mu-1/2+n)/(mu-1/2-n),
+    # exactly or up to rounding; and points next to these.
+    vanishing = [(9.5, 8.0, 10.0), (6.0, 9.0, 13.0), (10.0, 15.0, 23.0), (25.0, 15.0, 27.0), (11.5, 10.0, 12.0),
+                 (13.5, 12.0, 14.0), (2.5, 9.0, 27.0), (4.0, 20.0, 15.0)]
+    points += [(mu, a, b + d) for mu, a, b in vanishing for d in (0.0, 1e-9, -1e-3)]
+    # Both sides of a = b, and of the switch from the series at a^2/2 = 30.
+    points += [(mu, a, b) for mu in (0.5, 1.0, 2.0, 9.5) for a in (7.8, 8.0, 21.0)
+               for b in (math.nextafter(a, 0), a, math.nextafter(a, 99), a - 1e-9, a + 1e-9)]
+    points += [(mu, a, b) for mu in (0.5, 3.0) for a in (7.745, 7.747) for b in (6.0, 9.0)]
     rows = []
-    for mu in mus:
-        for a in avals:
-            for b in bvals:
-                m, aa, bb = mpf(mu), mpf(a), mpf(b)
-                value = marcum_q_series(m, aa, bb)
-                if value < mpf(10) ** -300:
-                    continue
-                if 0 < a <= 5 and 0 < b <= 10:
-                    f = lambda t: t * (t / aa) ** (m - 1) * mpmath.exp(-(t**2 + aa**2) / 2) * mpmath.besseli(m - 1, aa * t)
-                    agree(value, mpmath.quad(f, [bb, bb + 10, mpmath.inf]), f"Q_{mu}({a},{b})",
-                          rel=mpf(10) ** -25)
-                scipy_value = float(st.ncx2.sf(b * b, 2 * mu, a * a)) if a > 0 else float(sc.gammaincc(mu, b * b / 2))
-                rows.append([fmt_float(mu), fmt_float(a), fmt_float(b), fmt(value), fmt_float(scipy_value)])
+    for mu, a, b in points:
+        m, aa, bb = mpf(mu), mpf(a), mpf(b)
+        value = marcum_q_series(m, aa, bb)
+        if value < mpf(10) ** -300:
+            continue
+        if 0 < a <= 5 and 0 < b <= 10 or (mu, a, b) in vanishing:
+            f = lambda t: t * (t / aa) ** (m - 1) * mpmath.exp(-(t**2 + aa**2) / 2) * mpmath.besseli(m - 1, aa * t)
+            agree(value, mpmath.quad(f, [bb, bb + 10, mpmath.inf]), f"Q_{mu}({a},{b})",
+                  rel=mpf(10) ** -25)
+        scipy_value = float(st.ncx2.sf(b * b, 2 * mu, a * a)) if a > 0 else float(sc.gammaincc(mu, b * b / 2))
+        rows.append([fmt_float(mu), fmt_float(a), fmt_float(b), fmt(value), fmt_float(scipy_value)])
     write("marcum_q", "Q_mu(a, b) = int_b^inf t (t/a)^(mu-1) exp(-(t^2+a^2)/2) I_{mu-1}(a t) dt",
           ["mu", "a", "b", "value", "scipy"], rows)
 
+    points = [(m, a, b) for m in [1, 2, 3, 5] for a in [0.1, 1.0, 2.0, 5.0, 10.0]
+              for b in [0.1, 1.0, 2.0, 5.0, 10.0, 20.0]]
+    # Small a, where b^M / a^(M-1) overflows although the derivative does not, and
+    # both sides of the switch at a b = 700.
+    points += [(2, 1e-150, 1.0), (3, 1e-200, 2.0), (5, 1e-100, 10.0)]
+    points += [(m, 26.0, b) for m in (1, 2, 5) for b in (26.92, 26.925)]
+    marcum_q_db_table("marcum_q_db", points)
+    marcum_q_db_table("marcum_q_db_large_order", [
+        (m, a, b) for m in (20, 50, 100, 135, 200) for a in (1e-12, 0.01, 0.1, 2.0, 15.0) for b in (0.5, 5.0, 20.0, 30.0)])
+
+
+def marcum_q_db_table(name, points) -> None:
     rows = []
-    for m in [1, 2, 3, 5]:
-        for a in [0.1, 1.0, 2.0, 5.0, 10.0]:
-            for b in [0.1, 1.0, 2.0, 5.0, 10.0, 20.0]:
-                aa, bb = mpf(a), mpf(b)
-                value = -(bb**m) / aa ** (m - 1) * mpmath.exp(-(aa**2 + bb**2) / 2) * mpmath.besseli(m - 1, aa * bb)
-                check = mpmath.diff(lambda t: marcum_q_series(mpf(m), aa, t), bb)
-                agree(value, check, f"dQ_{m}/db({a},{b})", rel=mpf(10) ** -20)
-                if abs(value) < mpf(10) ** -300:
-                    continue
-                rows.append([str(m), fmt_float(a), fmt_float(b), fmt(value)])
-    write("marcum_q_db", "dQ_M/db = -(b^M/a^(M-1)) exp(-(a^2+b^2)/2) I_{M-1}(a b)",
+    for m, a, b in points:
+        aa, bb = mpf(a), mpf(b)
+        value = -(bb**m) / aa ** (m - 1) * mpmath.exp(-(aa**2 + bb**2) / 2) * mpmath.besseli(m - 1, aa * bb)
+        check = mpmath.diff(lambda t: marcum_q_series(mpf(m), aa, t), bb)
+        agree(value, check, f"dQ_{m}/db({a},{b})", rel=mpf(10) ** -20)
+        if abs(value) < mpf(10) ** -300:
+            continue
+        rows.append([str(m), fmt_float(a), fmt_float(b), fmt(value)])
+    write(name, "dQ_M/db = -(b^M/a^(M-1)) exp(-(a^2+b^2)/2) I_{M-1}(a b)",
           ["m", "a", "b", "value"], rows)
 
 

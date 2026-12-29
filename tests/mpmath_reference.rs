@@ -137,11 +137,17 @@ fn marcum_q_function() {
             marcum_q::marcum_q(row.get("mu"), row.get("a"), row.get("b"))
         });
 
-    let table = table!("marcum_q_db");
-    Check::new(&table, "dQ_M/db", &["m", "a", "b"], "value", 1e-13).run(&mut report, |row| {
-        let order = std::num::NonZeroU32::new(row.get("m") as u32);
-        order.map_or(f64::NAN, |m| marcum_q::dq_db(m, row.get("a"), row.get("b")))
-    });
+    // At large M the error is that of the exponent, whose terms are of order M ln b.
+    for (table, tolerance) in [
+        (table!("marcum_q_db"), 1e-13),
+        (table!("marcum_q_db_large_order"), 5e-13),
+    ] {
+        let inputs = &["m", "a", "b"];
+        Check::new(&table, "dQ_M/db", inputs, "value", tolerance).run(&mut report, |row| {
+            let order = std::num::NonZeroU32::new(row.get("m") as u32);
+            order.map_or(f64::NAN, |m| marcum_q::dq_db(m, row.get("a"), row.get("b")))
+        });
+    }
     report.finish();
 }
 

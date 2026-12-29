@@ -135,8 +135,9 @@ function, its error on the same points is shown for comparison.
 | `voigt` | \|x\| ≤ 10⁶, y ∈ [0, 10³] | 1.2e-15 | 7.2e-15 |
 | `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1e3] | 7.1e-14 | 4.7e-16 |
 | `fresnel_c_complex`, `fresnel_s_complex`, `fresnel_e_complex` | \|z\| ≤ 6.5 | 3.7e-14 | — |
-| `marcum_q` | μ ∈ [0.5, 25], a, b ∈ [0, 30] | 2.9e-14 | 5.5e-14 |
-| `dq_db` | M ∈ {1, 2, 3, 5}, a ∈ [0.1, 10], b ∈ [0.1, 20] | 3.3e-14 | — |
+| `marcum_q` | μ ∈ [0.5, 25], a, b ∈ [0, 30] | 5.0e-14 | 5.5e-14 |
+| `dq_db` | M ∈ {1, 2, 3, 5}, a ∈ [1e-200, 26], b ∈ [0.1, 27] | 6.7e-14 | — |
+| `dq_db` | M ∈ {20, 50, 100, 135, 200}, a ∈ [1e-12, 15], b ∈ [0.5, 30] | 1.9e-13 | — |
 | `parabolic_cylinder::u`, `du`, `v`, `dv` | a ∈ [−10, 20], x ∈ [−20, 10] | 1.8e-13 | — |
 | `parabolic_cylinder::w`, `dw` | a ∈ [−3, 3], x ∈ [−4, 4] | 4.6e-11 | — |
 | `parabolic_cylinder_d`, `d_parabolic_cylinder_d` | ν ∈ [−3.5, 5], x ∈ [−5, 10] | 7.6e-15 | 5.8e-12 |

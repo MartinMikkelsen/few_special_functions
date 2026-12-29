@@ -11,16 +11,16 @@
 //! | Method | Stops when | Cap |
 //! |---|---|---|
 //! | Series in `Q(μ + n, y)` (`x < 30`) | a term is below `ε` of the sum | 5000 terms |
-//! | Expansion for large `ξ = 2√(xy)` | a term is below `ε` of the sum | 500 terms |
+//! | Expansion for large `ξ = 2√(xy)` | two consecutive terms are below `ε` of the sum | 500 terms |
 //! | Continued fraction for `I_μ/I_{μ−1}` | a correction is within `3e-15` of one | 2000 terms |
-//! | Series for `e^{−x} I_n(x)`, `x <= 700` | a term is below `3e-16` of the sum | 1000 terms |
+//! | Series for `I_n(x)`, `x <= 700` | a term is below `3e-16` of the sum | 1000 terms |
 //! | Continued fraction of `Q(a, x)` | two depths agree to `4 ε` | depth 2²⁴ |
 //!
 //! Reaching a cap gives [`SpecialError::NoConvergence`] from the `*_checked`
 //! functions and NaN from the others. The asymptotic series of `erfc` and of
 //! `e^{−x} I_n(x)` are truncated at their smallest term.
 
-use std::f64::consts::PI;
+use std::f64::consts::{LN_2, PI};
 use std::num::NonZeroU32;
 
 use crate::SpecialError;
@@ -69,54 +69,44 @@ fn erfc_real(x: f64) -> Result<f64, SpecialError> {
     }
 }
 
-/// Scaled modified Bessel function exp(−x) · I_n(x) for integer n ≥ 0.
-///
-/// Uses the series for x ≤ 700 and the asymptotic expansion for x > 700.
-fn bessel_i_scaled(n: usize, x: f64) -> Result<f64, SpecialError> {
-    if x == 0.0 {
-        return Ok(if n == 0 { 1.0 } else { 0.0 });
+/// Scaled modified Bessel function exp(−x) · I_n(x) for integer n ≥ 0 by the
+/// asymptotic expansion for large x, 1/√(2πx) · (1 − (4n²−1)/(8x) + …).
+fn bessel_i_scaled_asymptotic(n: usize, x: f64) -> f64 {
+    let n2 = (n as f64).powi(2);
+    let inv_8x = 1.0 / (8.0 * x);
+    let mut sum = 1.0;
+    let mut term = 1.0;
+    let mut min_norm = f64::INFINITY;
+    for k in 1_usize..=30 {
+        let num = 4.0 * n2 - ((2 * k - 1) as f64).powi(2);
+        term *= -num * inv_8x / k as f64;
+        if term.abs() > min_norm {
+            break;
+        }
+        min_norm = term.abs();
+        sum += term;
+        if term.abs() < 1e-16 {
+            break;
+        }
     }
-    if x > 700.0 {
-        // Asymptotic: exp(-x)·I_n(x) ~ 1/√(2πx)·(1 - (4n²-1)/(8x) + ...)
-        let n2 = (n as f64).powi(2);
-        let inv_8x = 1.0 / (8.0 * x);
-        let mut sum = 1.0;
-        let mut term = 1.0;
-        let mut min_norm = f64::INFINITY;
-        for k in 1_usize..=30 {
-            let num = 4.0 * n2 - ((2 * k - 1) as f64).powi(2);
-            term *= -num * inv_8x / k as f64;
-            if term.abs() > min_norm {
-                break;
-            }
-            min_norm = term.abs();
-            sum += term;
-            if term.abs() < 1e-16 {
-                break;
-            }
+    sum / (2.0 * PI * x).sqrt()
+}
+
+/// n! (x/2)^{−n} · I_n(x) = Σ_{k=0}^∞ n! (x/2)^{2k} / (k!·(n+k)!), which lies in
+/// \[1, exp(x)\].
+fn bessel_i_series(n: usize, x: f64) -> Result<f64, SpecialError> {
+    let h2 = (x / 2.0) * (x / 2.0);
+    let mut term = 1.0;
+    let mut sum = 1.0;
+    let max_terms = iteration_cap(MAX_BESSEL_TERMS);
+    for k in 1..=max_terms {
+        term *= h2 / (k as f64 * (n + k) as f64);
+        sum += term;
+        if term < sum * 3e-16 {
+            return Ok(sum);
         }
-        Ok(sum / (2.0 * PI * x).sqrt())
-    } else {
-        // Series via the log of the first term to avoid overflow:
-        //   exp(-x)·I_n(x) = Σ_{k=0}^∞ (x/2)^{n+2k} / (k!·(n+k)!) · exp(-x)
-        let half_x = x / 2.0;
-        let log_term0 = n as f64 * half_x.ln() - libm::lgamma(n as f64 + 1.0) - x;
-        if log_term0 < -745.0 {
-            return Ok(0.0);
-        }
-        let mut term = log_term0.exp();
-        let mut sum = term;
-        let h2 = half_x * half_x;
-        let max_terms = iteration_cap(MAX_BESSEL_TERMS);
-        for k in 1..=max_terms {
-            term *= h2 / (k as f64 * (n + k) as f64);
-            sum += term;
-            if term < sum * 3e-16 {
-                return Ok(sum);
-            }
-        }
-        Err(SpecialError::no_convergence(FAMILY, max_terms))
     }
+    Err(SpecialError::no_convergence(FAMILY, max_terms))
 }
 
 /// Ratio I_μ(ξ) / I_{μ−1}(ξ) via the modified Lentz continued fraction.
@@ -262,10 +252,17 @@ fn marcum_q_small_x(m: f64, x: f64, y: f64) -> Result<f64, SpecialError> {
 /// Asymptotic for large ξ = 2√(xy) with M² < 2ξ  (section 4.1).
 fn marcum_q_large_xy(m: f64, x: f64, y: f64, xi: f64) -> Result<f64, SpecialError> {
     let delta = y.sqrt() - x.sqrt();
+    let gauss = (-delta * delta).exp();
+    let erfc = erfc_real(delta.abs())?;
+    if gauss == 0.0 && erfc == 0.0 {
+        // Every term of the sum underflows. The factors that multiply them can
+        // overflow (for a or b above about 1e150), which would give NaN.
+        return Ok(if x > y { 1.0 } else { 0.0 });
+    }
     let sigma = delta * delta / xi;
     let rho0 = (y / x).sqrt();
     let rho_fac = (y / x).powf(m / 2.0) / (8.0 * PI).sqrt();
-    let ef = (-delta * delta).exp() * xi.sqrt();
+    let ef = gauss * xi.sqrt();
 
     let phi = if delta.abs() < 1e-5 {
         if sigma == 0.0 {
@@ -274,28 +271,36 @@ fn marcum_q_large_xy(m: f64, x: f64, y: f64, xi: f64) -> Result<f64, SpecialErro
             (PI / sigma).sqrt() - 2.0 * xi.sqrt()
         }
     } else {
-        (PI / sigma).sqrt() * erfc_real(delta.abs())?
+        (PI / sigma).sqrt() * erfc
     };
 
     let mut big_phi = phi;
-    let mut big_psi = if (rho0 - 1.0).abs() < f64::EPSILON {
-        0.5
+    // The sign and the start of the sum must agree on the side of x = y, also
+    // where rho0 rounds to 1.
+    let half_erfc = rho0.powf(m - 0.5) / 2.0 * erfc;
+    let (mut s, mut big_psi) = if x > y {
+        (1.0, -half_erfc)
     } else {
-        (rho0.powf(m - 0.5) / 2.0 * erfc_real(delta.abs())?).copysign(rho0 - 1.0)
+        (0.0, half_erfc)
     };
-
-    let mut s = if x > y { 1.0 } else { 0.0 };
     let mut rho_t = rho_fac;
     let mut ef_cur = ef;
     let mut a_lo = 1.0_f64; // A_n(μ−1), starting from A_0 = 1
     let mut a_hi = 1.0_f64; // A_n(μ)
 
+    // A single small term does not end the series: A_n(μ−1)/A_n(μ) is
+    // (μ−½−n)/(μ−½+n), so the factor a_lo − a_hi/ρ₀ below vanishes at the n, if
+    // any, where this equals 1/ρ₀, and the terms after it are not small. There is
+    // at most one such n, so two consecutive small terms are conclusive.
+    let mut previous_small = false;
     let max_terms = iteration_cap(MAX_LARGE_XI_TERMS);
     for n in 1..=max_terms {
         s += big_psi;
-        if big_psi.abs() <= f64::EPSILON * s.abs() {
+        let small = big_psi.abs() <= f64::EPSILON * s.abs();
+        if small && previous_small {
             return Ok(s.max(0.0));
         }
+        previous_small = small;
         let n = n as i32;
         rho_t = -rho_t;
         ef_cur /= xi;
@@ -528,10 +533,18 @@ pub fn marcum_q_order_one_checked(a: f64, b: f64) -> Result<f64, SpecialError> {
 /// dQ_M/db = −(b^M / a^{M−1}) · exp(−(a²+b²)/2) · I_{M−1}(ab)
 /// ```
 ///
-/// Computed in a numerically stable form using the scaled Bessel function
-/// exp(−ab) · I_{M−1}(ab) to avoid overflow for large arguments.
+/// The powers, the exponential and the leading factor of I_{M−1}(ab) are
+/// combined before exponentiation, because each of them can overflow or
+/// underflow where the product does not.
 ///
 /// Returns NaN unless a > 0 and b ≥ 0.
+///
+/// # Limitations
+///
+/// For ab > 700 and M above about 50 the result can be wrong without any
+/// indication, because the large-x series used for I_{M−1}(ab) does not reach full
+/// precision there; see
+/// <https://github.com/MartinMikkelsen/few_special_functions/issues/26>.
 ///
 /// # Examples
 ///
@@ -550,8 +563,8 @@ pub fn dq_db(m: NonZeroU32, a: f64, b: f64) -> f64 {
 ///
 /// # Errors
 ///
-/// [`SpecialError::NoConvergence`] if the series for `e^{−x} I_{M−1}(x)`
-/// reaches its cap.
+/// [`SpecialError::NoConvergence`] if the series for `I_{M−1}(ab)` reaches its
+/// cap.
 ///
 /// # Examples
 ///
@@ -566,13 +579,25 @@ pub fn dq_db_checked(m: NonZeroU32, a: f64, b: f64) -> Result<f64, SpecialError>
     if !(a > 0.0 && b >= 0.0) {
         return Ok(f64::NAN);
     }
-    let m = m.get();
-    let n = m as usize - 1;
+    if b == 0.0 {
+        return Ok(0.0);
+    }
+    let n = m.get() as usize - 1;
     let ab = a * b;
-    // dQ/db = −b^M/a^{M−1} · exp(−(a−b)²/2) · [exp(−ab)·I_{M−1}(ab)]
-    let log_coeff = m as f64 * b.ln() - (m as f64 - 1.0) * a.ln();
-    let scaled = bessel_i_scaled(n, ab)?;
-    Ok(-(log_coeff.exp() * (-(a - b).powi(2) / 2.0).exp() * scaled))
+    let gauss = -(a - b).powi(2) / 2.0;
+    if ab > 700.0 {
+        // dQ/db = −b · (b/a)^n · exp(−(a−b)²/2) · [exp(−ab)·I_n(ab)]
+        let log_scale = n as f64 * (b.ln() - a.ln()) + gauss;
+        Ok(-b * log_scale.exp() * bessel_i_scaled_asymptotic(n, ab))
+    } else {
+        // (b/a)^n · I_n(ab) = (b²/2)^n/n! · S with 1 <= S <= exp(ab), so
+        // dQ/db = −b · (b²/2)^n/n! · exp(−(a−b)²/2 − ab) · S.
+        // The factor before S is at most b; half of its exponent goes on either
+        // side of S so that it does not underflow while S is large.
+        let log_power = n as f64 * (2.0 * b.ln() - LN_2) - libm::lgamma(n as f64 + 1.0);
+        let half = ((log_power + gauss - ab) / 2.0).exp();
+        Ok(-b * half * bessel_i_series(n, ab)? * half)
+    }
 }
 
 /// Derivative with respect to `b` of the order-one Marcum Q-function.
@@ -693,10 +718,18 @@ mod tests {
     }
 
     #[test]
-    fn bessel_i_scaled_known() {
+    fn bessel_i_known() {
         // exp(-x)·I_0(x): at x=1 ≈ 0.46575
-        let v = bessel_i_scaled(0, 1.0).unwrap_or(f64::NAN);
-        assert!((v - 0.46575960759364743).abs() < 1e-10, "got {v}");
+        let v = bessel_i_series(0, 1.0).unwrap_or(f64::NAN) * (-1.0_f64).exp();
+        assert!((v - 0.46575960759364043).abs() < 1e-15, "got {v}");
+        // The two methods agree where dq_db switches between them.
+        for n in [0, 1, 4] {
+            let x = 700.0_f64;
+            let log_factor = n as f64 * (x / 2.0).ln() - libm::lgamma(n as f64 + 1.0) - x;
+            let series = bessel_i_series(n, x).unwrap_or(f64::NAN) * log_factor.exp();
+            let asymptotic = bessel_i_scaled_asymptotic(n, x);
+            assert!((series - asymptotic).abs() < 1e-12 * asymptotic, "n = {n}");
+        }
     }
 
     #[test]
@@ -704,6 +737,19 @@ mod tests {
         assert!((marcum_q(1.0, 0.2, 0.6) - 0.838249985438908).abs() < 1e-9);
         assert!((marcum_q(5.0, 0.2, 0.6) - 0.999998670306184).abs() < 1e-9);
         assert!((marcum_q(1.0, 1.2, 1.6) - 0.501536568390858).abs() < 1e-9);
+    }
+
+    #[test]
+    fn marcum_q_at_huge_arguments() {
+        // The terms of the large-ξ expansion underflow and their factors overflow.
+        for mu in [0.5, 2.0, 200.0] {
+            for huge in [1e154, 1e200, f64::INFINITY] {
+                assert_eq!(marcum_q_checked(mu, huge, 5.0), Ok(1.0), "a = {huge}");
+            }
+            for huge in [1e153, 1e154] {
+                assert_eq!(marcum_q_checked(mu, 9.0, huge), Ok(0.0), "b = {huge}");
+            }
+        }
     }
 
     #[test]
