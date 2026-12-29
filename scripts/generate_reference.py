@@ -969,42 +969,54 @@ def mathieu_solve(even: bool, m: int, q, extra: int = 40):
     return a, ks, c, series
 
 
-def mathieu_tables() -> None:
+def mathieu_tables(boundaries_only: bool = False) -> None:
     orders = [0, 1, 2, 3, 5, 10, 25]
     qs = [-1000.0, -50.0, -2.5, -1e-3, 0.0, 1e-3, 0.7, 2.5, 10.0, 50.0, 250.0, 1000.0]
     xs = [0.0, 0.37, 1.2, 1.5, 2.9, 7.5]
+    modes = [
+        (even, m, q) for even in (True, False) for m in orders
+        if even or m != 0 for q in qs
+    ]
+    name = "mathieu"
+    if boundaries_only:
+        # At |q| = 6.25 the prefix-size cutoff can switch for index 10.
+        qs = [6.25 - 1e-10, 6.25, 6.25 + 1e-10]
+        modes = [(even, m, q) for even, m in ((True, 20), (False, 21)) for q in qs]
+        modes += [(True, 18, 19.0), (False, 23, -19.0), (True, 0, 750.0)]
+        xs = [0.37, 1.2]
+        name = "mathieu_initial_bracket"
     rows = []
-    for even in (True, False):
-        for m in orders:
-            if not even and m == 0:
-                continue
-            for q in qs:
-                a, ks, c, f = mathieu_solve(even, m, mpf(q))
-                # Truncation: a larger matrix gives the same value.
-                a2 = mathieu_solve(even, m, mpf(q), extra=80)[0]
-                agree(a, a2, f"mathieu a {even} {m} {q} truncation", rel=mpf(10) ** -30)
-                # Normalization: the integral of the square over a period is pi.
-                if abs(q) <= 50:
-                    norm = mpmath.quad(lambda x: f(x, False) ** 2, mpmath.linspace(0, 2 * mpmath.pi, 9))
-                    agree(norm, mpmath.pi, f"mathieu norm {even} {m} {q}", rel=mpf(10) ** -25)
-                for x in xs:
-                    xx = mpf(x)
-                    value, deriv = f(xx, False), f(xx, True)
-                    # Mathieu's equation, by differentiating the derivative series.
-                    second = mpmath.diff(lambda t: f(t, True), xx)
-                    residual = second + (a - 2 * q * mpmath.cos(2 * xx)) * value
-                    scale = abs(a) + 2 * abs(q) + max(ks[:len(ks) // 2]) ** 2
-                    agree(residual, mpf(0), f"mathieu ode {even} {m} {q} {x}", absolute=mpf(10) ** -25 * scale)
-                    fn = sc.mathieu_cem if even else sc.mathieu_sem
-                    sv, sd = fn(m, q, x * 180 / math.pi)
-                    sa = (sc.mathieu_a if even else sc.mathieu_b)(m, q)
-                    rows.append([str(int(not even)), str(m), fmt_float(q), fmt_float(x), fmt(a),
-                                 fmt(value), fmt(deriv), fmt_float(sa), fmt_float(sv), fmt_float(sd)])
-    write("mathieu", "characteristic values a_m(q), b_m(q) and ce_m(x,q), se_m(x,q) with "
+    for even, m, q in modes:
+        a, ks, c, f = mathieu_solve(even, m, mpf(q))
+        # Truncation: a larger matrix gives the same value.
+        a2 = mathieu_solve(even, m, mpf(q), extra=80)[0]
+        agree(a, a2, f"mathieu a {even} {m} {q} truncation", rel=mpf(10) ** -30)
+        # Normalization: the integral of the square over a period is pi.
+        if abs(q) <= 50:
+            norm = mpmath.quad(lambda x: f(x, False) ** 2, mpmath.linspace(0, 2 * mpmath.pi, 9))
+            agree(norm, mpmath.pi, f"mathieu norm {even} {m} {q}", rel=mpf(10) ** -25)
+        for x in xs:
+            xx = mpf(x)
+            value, deriv = f(xx, False), f(xx, True)
+            # Mathieu's equation, by differentiating the derivative series.
+            second = mpmath.diff(lambda t: f(t, True), xx)
+            residual = second + (a - 2 * q * mpmath.cos(2 * xx)) * value
+            scale = abs(a) + 2 * abs(q) + max(ks[:len(ks) // 2]) ** 2
+            agree(residual, mpf(0), f"mathieu ode {even} {m} {q} {x}", absolute=mpf(10) ** -25 * scale)
+            fn = sc.mathieu_cem if even else sc.mathieu_sem
+            sv, sd = fn(m, q, x * 180 / math.pi)
+            sa = (sc.mathieu_a if even else sc.mathieu_b)(m, q)
+            rows.append([str(int(not even)), str(m), fmt_float(q), fmt_float(x), fmt(a),
+                         fmt(value), fmt(deriv), fmt_float(sa), fmt_float(sv), fmt_float(sd)])
+    write(name, "characteristic values a_m(q), b_m(q) and ce_m(x,q), se_m(x,q) with "
           "x-derivatives (DLMF 28.2, 28.4); odd = 0 for ce/a, 1 for se/b; cross-checked by "
           "a larger truncation, the normalization integral and Mathieu's equation",
           ["odd", "m", "q", "x", "characteristic", "value", "derivative",
            "scipy_characteristic", "scipy_value", "scipy_derivative"], rows)
+
+
+def mathieu_initial_bracket_tables() -> None:
+    mathieu_tables(boundaries_only=True)
 
 
 # ----------------------------------------------------------------------------
@@ -1056,6 +1068,7 @@ TABLES = {
     "coulomb_complex": coulomb_complex_tables,
     "coulomb_auxiliary": coulomb_auxiliary_tables,
     "mathieu": mathieu_tables,
+    "mathieu_initial_bracket": mathieu_initial_bracket_tables,
     "struve": struve_tables,
     "struve_low_order": struve_low_order_tables,
     "struve_large_order": struve_large_order_tables,

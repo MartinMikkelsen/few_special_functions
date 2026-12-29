@@ -369,13 +369,15 @@ fn struve_functions_of_large_order() {
 fn mathieu_functions() {
     use mathieu::{MathieuFunction, Parity};
     let table = table!("mathieu");
+    let initial_brackets = table!("mathieu_initial_bracket");
     let mut worst = [
         (0.0_f64, String::new()),
         (0.0, String::new()),
         (0.0, String::new()),
     ];
     let mut scipy_worst = [0.0_f64; 3];
-    for row in table.rows() {
+    let rows = || table.rows().chain(initial_brackets.rows());
+    for row in rows() {
         let parity = if row.get("odd") == 0.0 {
             Parity::Even
         } else {
@@ -415,7 +417,7 @@ fn mathieu_functions() {
         println!(
             "mathieu {:<15} n={} max {:.1e} tol {:.0e}, scipy max {:.1e}  worst at {}",
             ["characteristic", "value", "derivative"][i],
-            table.rows().count(),
+            rows().count(),
             worst[i].0,
             tolerances[i],
             scipy_worst[i],

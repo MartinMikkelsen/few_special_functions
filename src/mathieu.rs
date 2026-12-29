@@ -120,7 +120,7 @@ impl MathieuFunction {
             (diagonal[index], unit)
         } else {
             let tridiagonal = Tridiagonal { diagonal, off };
-            tridiagonal.eigenpair(tridiagonal.eigenvalue(index))
+            tridiagonal.eigenpair(tridiagonal.eigenvalue(index, q))
         };
         if even_zero {
             coefficients[0] *= std::f64::consts::FRAC_1_SQRT_2;
@@ -238,11 +238,11 @@ struct Tridiagonal {
 impl Tridiagonal {
     /// Number of eigenvalues below `x`, by the Sturm sequence of the `LDLᵀ`
     /// pivots of `T − xI`.
-    fn count_below(&self, x: f64) -> usize {
+    fn count_below(&self, x: f64, size: usize) -> usize {
         let tiny = f64::MIN_POSITIVE / f64::EPSILON;
         let mut count = 0;
         let mut pivot = 1.0;
-        for (i, &d) in self.diagonal.iter().enumerate() {
+        for (i, &d) in self.diagonal[..size].iter().enumerate() {
             let e2 = if i == 0 { 0.0 } else { self.off[i - 1].powi(2) };
             pivot = d - x - e2 / pivot;
             if pivot.abs() < tiny {
@@ -255,9 +255,9 @@ impl Tridiagonal {
         count
     }
 
-    /// The `index`-th smallest eigenvalue (from 0), by bisection inside the
-    /// Gershgorin interval.
-    fn eigenvalue(&self, index: usize) -> f64 {
+    /// The `index`-th smallest eigenvalue (from 0), using a leading principal
+    /// submatrix to narrow the Gershgorin interval when possible.
+    fn eigenvalue(&self, index: usize, q: f64) -> f64 {
         let n = self.diagonal.len();
         let radius = |i: usize| {
             let left = if i > 0 { self.off[i - 1].abs() } else { 0.0 };
@@ -270,12 +270,32 @@ impl Tridiagonal {
         let mut hi = (0..n)
             .map(|i| self.diagonal[i] + radius(i))
             .fold(f64::NEG_INFINITY, f64::max);
+        // For low orders, the Fourier coefficients from the tail contribute
+        // little to the eigenvalue. Keep extra rows as |q| grows and use the
+        // prefix only when it is substantially smaller than the full matrix.
+        let prefix = index + 10 + (2.0 * q.abs().sqrt()).ceil() as usize;
+        if prefix <= n / 2 {
+            let estimate = self.bisect(index, prefix, lo, hi);
+            let margin = 16.0 * f64::EPSILON * estimate.abs();
+            let lower = (estimate - margin).next_down();
+            let upper = (estimate + margin).next_up();
+            // The prefix supplies a guess. Both endpoints must bracket the
+            // requested eigenvalue according to the full Sturm sequence.
+            if self.count_below(lower, n) <= index && self.count_below(upper, n) > index {
+                lo = lower;
+                hi = upper;
+            }
+        }
+        self.bisect(index, n, lo, hi)
+    }
+
+    fn bisect(&self, index: usize, size: usize, mut lo: f64, mut hi: f64) -> f64 {
         loop {
             let mid = 0.5 * (lo + hi);
             if mid <= lo || mid >= hi {
                 return mid;
             }
-            if self.count_below(mid) > index {
+            if self.count_below(mid, size) > index {
                 hi = mid;
             } else {
                 lo = mid;
