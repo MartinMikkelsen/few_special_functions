@@ -303,6 +303,11 @@ def fresnel_tables() -> None:
     xs = [1e-6, 0.01, 0.1, 0.5, 1.0, 1.4, 1.42, 1.5, 2.0, 2.5, 2.6, 2.63, 2.8, 3.0, 3.1, 3.19, 3.2, 3.3,
           3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4.0, 4.1, 4.5, 4.99, 5.0, 5.2, 5.7, 5.8, 5.9, 10.0, 30.0, 100.0,
           1e3, -0.7, -3.2, -4.2]
+    # Both sides of every switch in src/fresnel/real.rs: x^2 = 32/i and x = 2^54.
+    boundaries = [math.sqrt(32 / i) for i in range(1, 17)] + [2.0**54]
+    xs += [x for b in boundaries for x in (math.nextafter(b, 0), b, math.nextafter(b, math.inf)) if x not in xs]
+    # Arguments whose square is not exact in f64.
+    xs += [12345.678, 1e6 + 0.1, 1e8 / 3, 1e12 / 7]
     rows = []
     for x in xs:
         xx = mpf(x)

@@ -124,3 +124,11 @@ fn data_file() {
         assert!(s_ok, "S({x}): got {s:.10}, expected {s_ref:.10}");
     }
 }
+
+#[test]
+fn infinite_arguments_give_the_limits() {
+    assert_eq!(fresnel_c(f64::INFINITY), 0.5);
+    assert_eq!(fresnel_s(f64::INFINITY), 0.5);
+    assert_eq!(fresnel_c(f64::NEG_INFINITY), -0.5);
+    assert_eq!(fresnel_s(f64::NEG_INFINITY), -0.5);
+}
