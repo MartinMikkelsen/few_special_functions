@@ -963,11 +963,12 @@ pub fn whittaker_w_checked(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialEr
 ///   ones with `|Re kappa| ≤ 6`, `|Re mu| ≤ 3` and imaginary parts up to 2 and 1,
 ///   relative error below 2e-12;
 /// - for `|Re kappa| ≤ 10`, `|Re mu| ≤ 10` and imaginary parts up to 5, 0.6% of
-///   the errors are above 1e-11, and the largest is 5e-9;
+///   the errors are above 1e-11;
 /// - for `|Re kappa| ≤ 40`, `|Re mu| ≤ 30` and imaginary parts up to 10, 8% of
-///   the errors are above 1e-11 and 4% above 1e-8. About 1% of the values are
-///   completely wrong, mostly for `|z| > 30`; for `|z| < 10` the largest error is
-///   8e-5.
+///   the errors are above 1e-11, 4% above 1e-8 and 1% above 0.1.
+///
+/// In the last two ranges these fractions are not bounds: single values can be
+/// much less accurate, and in the last one completely wrong, also for `|z| < 10`.
 ///
 /// Returns NaN unless the arguments are finite and `z != 0`.
 ///
