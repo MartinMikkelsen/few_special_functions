@@ -22,11 +22,15 @@
 //! | Recurrence in `κ` for `W` | after `⌈κ − µ − 1/2⌉` steps | 1 000 steps, then not used |
 //!
 //! Reaching a cap gives [`SpecialError::NoConvergence`] from the `*_checked`
-//! functions and NaN from the others. The large-`z` asymptotic series are
-//! summed until a term falls below `ε/16` of the sum; where the terms start to
-//! grow, or 1 000 terms are not enough, another method is used instead. The
-//! terminating series of `W` is summed to its end for orders up to 1 000, unless
-//! its terms cancel.
+//! functions and NaN from the others. For `W` and its derivative they also give
+//! [`SpecialError::LossOfAccuracy`] and NaN where the estimated growth of the
+//! rounding errors exceeds `1e13` for every method, so that few or no digits
+//! would be correct.
+//!
+//! The large-`z` asymptotic series are summed until a term falls below `ε/16` of
+//! the sum; where the terms start to grow, or 1 000 terms are not enough, another
+//! method is used instead. The terminating series of `W` is summed exactly for
+//! orders up to 1 000, but only where its terms do not cancel.
 
 use crate::SpecialError;
 use crate::error::iteration_cap;
@@ -292,6 +296,9 @@ fn m_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, Sp
 
 /// Loss up to which the result of the first method, [`w_connection`], is used.
 const SMALL_LOSS: f64 = 16.0;
+/// Loss above which W is reported as [`SpecialError::LossOfAccuracy`], if it is
+/// not next to a zero.
+const MAX_LOSS: f64 = 1e13;
 
 type MFormula = fn(Complex64, Complex64, Complex64) -> Result<Estimate, SpecialError>;
 
@@ -509,17 +516,17 @@ fn w_on_circle(
     Ok(shifted.map(|shifted| w_from_u(mu, z, u, -z * (a + error) * shifted)[1]))
 }
 
-/// W, or W' if `derivative`.
+/// The loss of W, or of W' if `derivative`, and its value.
 ///
 /// No single method is accurate for all parameters. Each reports its loss, and
 /// if that of the usual ones is not small, the result with the least loss is
 /// used.
-fn w_value(
+fn w_estimate(
     kappa: Complex64,
     mu: Complex64,
     z: Complex64,
     derivative: bool,
-) -> Result<Complex64, SpecialError> {
+) -> Result<(f64, Complex64), SpecialError> {
     /// Loss up to which the integration of Kummer's equation is used without
     /// trying other methods.
     const ACCEPTED_LOSS: f64 = 100.0;
@@ -531,7 +538,7 @@ fn w_value(
     let mu = if mu.re < 0.0 { -mu } else { mu };
     let part = usize::from(derivative);
     if let Some((value, slope)) = w_asymptotic(kappa, mu, z) {
-        return Ok([value, slope][part]);
+        return Ok((1.0, [value, slope][part]));
     }
     let m: MFormula = if derivative { d_m_formula } else { m_formula };
     let mut connection = None;
@@ -540,12 +547,12 @@ fn w_value(
         if let Some(estimate) = connection
             && estimate.loss() <= SMALL_LOSS
         {
-            return Ok(estimate.value);
+            return Ok((estimate.loss(), estimate.value));
         }
     }
     let integrated = w_from_integration(kappa, mu, z)?[part];
     if integrated.loss() <= ACCEPTED_LOSS {
-        return Ok(integrated.value);
+        return Ok((integrated.loss(), integrated.value));
     }
     let mut best = (integrated.loss(), integrated.value);
     let mut consider = |estimate: Option<Estimate>, weight: f64| {
@@ -566,7 +573,41 @@ fn w_value(
     }
     consider(connection, M_WEIGHT);
     consider(w_on_circle(kappa, mu, z, derivative)?, M_WEIGHT);
-    Ok(best.1)
+    Ok(best)
+}
+
+/// W, or W' if `derivative`; an error if every method loses all digits.
+fn w_value(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+    derivative: bool,
+) -> Result<Complex64, SpecialError> {
+    let (loss, value) = w_estimate(kappa, mu, z, derivative)?;
+    // Zero and infinity are underflow and overflow, which have no loss.
+    let judged = finite(value) && value != Complex64::new(0.0, 0.0);
+    if loss <= MAX_LOSS || !judged {
+        return Ok(value);
+    }
+    // The relative error is also large next to a zero, where the value is small
+    // but not wrong. W and W' have no common zero, so the errors of both are
+    // compared with the larger one, W' in units of the local wave number from
+    // Whittaker's equation W'' = (1/4 - kappa/z + (mu^2 - 1/4)/z^2) W.
+    let (other_loss, other) = w_estimate(kappa, mu, z, !derivative)?;
+    let wave_number = (0.25 - kappa / z + (mu * mu - 0.25) / (z * z))
+        .norm()
+        .sqrt()
+        + 1.0 / z.norm();
+    let unit = if derivative {
+        wave_number
+    } else {
+        1.0 / wave_number
+    };
+    let (size, other_size) = (value.norm(), other.norm() * unit);
+    if loss * size + other_loss * other_size <= MAX_LOSS * size.max(other_size) {
+        return Ok(value);
+    }
+    Err(SpecialError::LossOfAccuracy { family: FAMILY })
 }
 
 fn w_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
@@ -948,7 +989,8 @@ pub fn whittaker_w(kappa: f64, mu: f64, z: f64) -> f64 {
 ///
 /// # Errors
 ///
-/// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
+/// [`SpecialError::NoConvergence`] if a method reaches its cap, and
+/// [`SpecialError::LossOfAccuracy`] if no method is accurate (see the module
 /// documentation).
 ///
 /// # Examples
@@ -981,13 +1023,15 @@ pub fn whittaker_w_checked(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialEr
 ///   relative error below 2e-12;
 /// - for `|Re kappa| ≤ 10`, `|Re mu| ≤ 10` and imaginary parts up to 5, 0.6% of
 ///   the errors are above 1e-11;
-/// - for `|Re kappa| ≤ 40`, `|Re mu| ≤ 30` and imaginary parts up to 10, 8% of
-///   the errors are above 1e-11, 4% above 1e-8 and 1% above 0.1.
+/// - for `|Re kappa| ≤ 40`, `|Re mu| ≤ 30` and imaginary parts up to 10, 2% of
+///   the values are reported as inaccurate. Of the others, 6% have an error above
+///   1e-11 and 2% above 1e-8.
 ///
 /// In the last two ranges these fractions are not bounds: single values can be
-/// much less accurate, and in the last one completely wrong, also for `|z| < 10`.
+/// much less accurate.
 ///
-/// Returns NaN unless the arguments are finite and `z != 0`.
+/// Returns NaN unless the arguments are finite and `z != 0`, and where no
+/// method is accurate.
 ///
 /// # Examples
 ///
@@ -1010,7 +1054,8 @@ pub fn whittaker_w_complex(kappa: Complex64, mu: Complex64, z: Complex64) -> Com
 ///
 /// # Errors
 ///
-/// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
+/// [`SpecialError::NoConvergence`] if a method reaches its cap, and
+/// [`SpecialError::LossOfAccuracy`] if no method is accurate (see the module
 /// documentation).
 ///
 /// # Examples
@@ -1057,7 +1102,8 @@ pub fn d_whittaker_w(kappa: f64, mu: f64, z: f64) -> f64 {
 ///
 /// # Errors
 ///
-/// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
+/// [`SpecialError::NoConvergence`] if a method reaches its cap, and
+/// [`SpecialError::LossOfAccuracy`] if no method is accurate (see the module
 /// documentation).
 ///
 /// # Examples
@@ -1099,7 +1145,8 @@ pub fn d_whittaker_w_complex(kappa: Complex64, mu: Complex64, z: Complex64) -> C
 ///
 /// # Errors
 ///
-/// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
+/// [`SpecialError::NoConvergence`] if a method reaches its cap, and
+/// [`SpecialError::LossOfAccuracy`] if no method is accurate (see the module
 /// documentation).
 ///
 /// # Examples
@@ -1146,6 +1193,46 @@ mod tests {
             assert_eq!(whittaker_m_complex_checked(kappa, mu, z).err(), expected);
             assert!(d_whittaker_w_complex(kappa, mu, -z).re.is_nan());
         });
+    }
+
+    #[test]
+    fn values_without_accurate_digits_are_errors() {
+        let expected = Some(SpecialError::LossOfAccuracy { family: FAMILY });
+        let kappa = Complex64::new(25.0, 8.0);
+        let mu = Complex64::new(14.0, -2.0);
+        let z = Complex64::new(-2.5, 45.0);
+        assert_eq!(whittaker_w_complex_checked(kappa, mu, z).err(), expected);
+        assert_eq!(d_whittaker_w_complex_checked(kappa, mu, z).err(), expected);
+        assert!(whittaker_w_complex(kappa, mu, z).re.is_nan());
+        assert!(d_whittaker_w_complex(kappa, mu, z).re.is_nan());
+    }
+
+    /// The relative error is unbounded at a zero, but the value there is not wrong.
+    #[test]
+    fn zeros_are_not_errors() {
+        let mut zeros = 0;
+        for (kappa, mu) in [(7.8, 1.0), (12.4, 3.3)] {
+            for function in [whittaker_w_checked, d_whittaker_w_checked] {
+                let value = |z: f64| function(kappa, mu, z).unwrap();
+                for step in 8..50 {
+                    let (mut low, mut high) = (step as f64, (step + 1) as f64);
+                    let sign = value(low).signum();
+                    if value(high).signum() == sign {
+                        continue;
+                    }
+                    zeros += 1;
+                    while low.next_up() < high {
+                        let middle = low + (high - low) / 2.0;
+                        if value(middle).signum() == sign {
+                            low = middle;
+                        } else {
+                            high = middle;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(zeros >= 10, "{zeros}");
     }
 
     #[test]

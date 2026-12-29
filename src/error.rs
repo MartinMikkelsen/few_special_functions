@@ -18,6 +18,13 @@ pub enum SpecialError {
         /// The cap that was reached.
         max_iterations: usize,
     },
+    /// Rounding errors have grown so much that few or no digits of the result
+    /// are correct. Each module documents where this is checked.
+    #[error("{family}: no accurate digits left")]
+    LossOfAccuracy {
+        /// The function family, e.g. `"whittaker"`.
+        family: &'static str,
+    },
 }
 
 impl SpecialError {
