@@ -666,6 +666,13 @@ def whittaker_complex_tables() -> None:
     # M a polynomial times exp(-z/2) (kappa = 1, 3.5) or exp(z/2) (kappa = -1), on its decaying side and across.
     cases += [((k, 0.0), (m, 0.0), z) for k, m in ((1.0, 0.5), (3.5, 1.0), (-1.0, 0.5))
               for z in ((25.0, 96.82458365518542), (50.0, 193.64916731037084), (-8.0, 30.0), (-90.0, 10.0), (0.0, 40.0))]
+    # M where the Kummer series has large complex terms, and both sides of the
+    # point where the peak-term-to-value estimate starts selecting the stable path.
+    cases += [((0.3, 0.0), (0.7, 0.0), z) for z in ((30.0, 95.0), (30.0, -95.0), (10.0, 30.0), (10.0, -30.0))]
+    cases += [((0.3, 0.0), (0.7, 0.0), (real, sign * math.sqrt(400.0 - real * real)))
+              for real in (13.06, 13.07, 13.08) for sign in (-1.0, 1.0)]
+    # Exercise the large-|z| asymptotic branch on and away from the real axis.
+    cases += [((0.3, 0.0), (0.7, 0.0), z) for z in ((400.0, 0.0), (200.0, 250.0))]
     for kappa, mu, z in cases:
         k, m, zz = mpc(*kappa), mpc(*mu), mpc(*z)
         wm, ww = mpmath.whitm(k, m, zz), mpmath.whitw(k, m, zz)
