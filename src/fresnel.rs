@@ -10,17 +10,21 @@
 //! notice is in `LICENSES/Fresnel_Integrals-MIT.txt`). The complex error
 //! function, which the Julia code takes from SpecialFunctions.jl, is written
 //! for this crate from its power series, continued fraction and asymptotic
-//! expansion (DLMF 7.6.1, 7.9.1 and 7.12.1).
+//! expansion (DLMF 7.6.1, 7.9.1 and 7.12.1). The evaluation for real arguments
+//! is written for this crate from DLMF 7.5 and 7.6.
 //!
 //! # Iteration caps and tolerances
 //!
-//! The power series of C and S (used for `|z|² <= 2`) stops when a term
+//! Real arguments take a fixed number of operations. For complex `z`, the power
+//! series of C and S (used for `|z|² <= 2`) stops when a term
 //! falls below `4 ε max(1, |C|, |S|)`, with a cap of 10 000 terms; the power
 //! series of erf stops when a term falls below `1e-17` of the sum, with a cap of
 //! 300 terms; the continued fraction of erfc stops when a step changes it by
 //! less than `2 ε`, with a cap of 2 000 terms. Reaching a cap gives
 //! [`SpecialError::NoConvergence`] from the `*_checked` functions and NaN from
 //! the others. The asymptotic series are truncated at their smallest term.
+
+mod real;
 
 use crate::SpecialError;
 use crate::error::iteration_cap;
@@ -116,59 +120,13 @@ fn fresnel_series(z: Complex<f64>) -> Result<(Complex<f64>, Complex<f64>), Speci
     Err(SpecialError::no_convergence(FAMILY, max_terms))
 }
 
-fn fresnel_asymptotic_auxiliary(z: Complex<f64>, offset: f64) -> Complex<f64> {
-    let z4 = z.powu(4);
-    let mut term = Complex::new(1.0, 0.0);
-    let mut sum = term;
-    for k in 1..=10_000 {
-        let k = k as f64;
-        let next = -term * (4.0 * k - 3.0 + offset) * (4.0 * k - 1.0 + offset) / (PI * PI * z4);
-        if next.norm() > term.norm() {
-            break;
-        }
-        sum += next;
-        if next.norm() <= 4.0 * f64::EPSILON * sum.norm() {
-            break;
-        }
-        term = next;
-    }
-    sum
-}
-
-fn fresnel_asymptotic(z: Complex<f64>) -> (Complex<f64>, Complex<f64>) {
-    let theta = (PI / 2.0) * z * z;
-    let mut f = fresnel_asymptotic_auxiliary(z, 0.0) / (PI * z);
-    let mut g = fresnel_asymptotic_auxiliary(z, 2.0) / (PI * PI * z.powu(3));
-    if z.im.abs() > z.re.abs() {
-        let exponential = (Complex::<f64>::i() * theta).exp() / 2.0;
-        f += Complex::new(1.0, 1.0) * exponential;
-        g += Complex::new(1.0, -1.0) * exponential;
-    }
-    let s = 0.5 - f * theta.cos() - g * theta.sin();
-    let c = 0.5 + f * theta.sin() - g * theta.cos();
-    (c, s)
-}
-
-fn fresnel_real_pair(x: f64) -> Result<(f64, f64), SpecialError> {
+/// (C(x), S(x)) for real x, by the odd symmetry of both.
+fn fresnel_real_pair(x: f64) -> (f64, f64) {
     if x.is_nan() {
-        return Ok((x, x));
+        return (x, x);
     }
-    let ax = x.abs();
-    let (c, s) = if ax * ax <= SERIES_MAX_NORM_SQR {
-        let (c, s) = fresnel_series(Complex::new(ax, 0.0))?;
-        (c.re, s.re)
-    } else {
-        let asymptotic_start = 5.0_f64.max((2.0 * (1.0 / f64::EPSILON).ln() / PI).sqrt() + 1.0);
-        if ax < asymptotic_start {
-            let scale = PI.sqrt() / 2.0;
-            let e = Complex::new(0.5, 0.5) * cerf(Complex::new(scale * ax, -scale * ax))?;
-            (e.re, e.im)
-        } else {
-            let (c, s) = fresnel_asymptotic(Complex::new(ax, 0.0));
-            (c.re, s.re)
-        }
-    };
-    Ok(if x < 0.0 { (-c, -s) } else { (c, s) })
+    let (c, s) = real::fresnel_nonnegative(x.abs());
+    if x < 0.0 { (-c, -s) } else { (c, s) }
 }
 
 /// Taylor series: erf(z) = (2/√π) Σ_{n=0}^∞ (-1)ⁿ z^{2n+1} / (n! (2n+1))
@@ -231,7 +189,8 @@ fn cerfc_asymptotic(z: Complex<f64>) -> Complex<f64> {
 /// curve (C(t), S(t)) traces the Euler (Cornu) spiral, used in diffraction
 /// optics and road/railway transition curve design.
 ///
-/// Computed via the identity C(x) + i·S(x) = (1+i)/2 · erf((√π/2)(1−i)x).
+/// Computed from the power series for x² ≤ 2, and otherwise from polynomial
+/// approximations of the auxiliary functions f and g of DLMF 7.5.
 ///
 /// Returns `(C, S, E)`.
 ///
@@ -259,8 +218,7 @@ pub fn fresnel(x: f64) -> (f64, f64, Complex<f64>) {
 ///
 /// # Errors
 ///
-/// [`SpecialError::NoConvergence`] if a power series or the continued fraction
-/// reaches its cap (see the module documentation).
+/// None at present: real arguments need no iteration.
 ///
 /// # Examples
 ///
@@ -270,7 +228,7 @@ pub fn fresnel(x: f64) -> (f64, f64, Complex<f64>) {
 /// assert_eq!(fresnel_checked(1.5), Ok(fresnel(1.5)));
 /// ```
 pub fn fresnel_checked(x: f64) -> Result<(f64, f64, Complex<f64>), SpecialError> {
-    let (c, s) = fresnel_real_pair(x)?;
+    let (c, s) = fresnel_real_pair(x);
     let e = Complex::new(c, s);
     Ok((e.re, e.im, e))
 }
@@ -303,7 +261,8 @@ pub fn fresnel_complex(z: Complex<f64>) -> (Complex<f64>, Complex<f64>, Complex<
 ///
 /// # Errors
 ///
-/// As for [`fresnel_checked`].
+/// [`SpecialError::NoConvergence`] if a power series or the continued fraction
+/// reaches its cap (see the module documentation).
 ///
 /// # Examples
 ///
@@ -496,14 +455,12 @@ mod tests {
     fn iteration_caps_report_no_convergence() {
         let expected = Some(SpecialError::no_convergence(FAMILY, 1));
         crate::error::with_iteration_cap(1, || {
-            // x = 1 takes the Fresnel series and x = 2 the continued fraction.
-            for x in [1.0, 2.0] {
-                assert_eq!(fresnel_checked(x).err(), expected, "x = {x}");
-                assert!(fresnel_c(x).is_nan() && fresnel_s(x).is_nan(), "x = {x}");
+            // 1 + 0.5i takes the power series, 2 + 0.5i the continued fraction.
+            for z in [Complex::new(1.0, 0.5), Complex::new(2.0, 0.5)] {
+                assert_eq!(fresnel_complex_checked(z).err(), expected, "z = {z}");
+                assert!(fresnel_c_complex(z).is_nan(), "z = {z}");
+                assert!(fresnel_s_complex(z).is_nan(), "z = {z}");
             }
-            let z = Complex::new(1.0, 0.5);
-            assert_eq!(fresnel_complex_checked(z).err(), expected);
-            assert!(fresnel_c_complex(z).is_nan());
         });
     }
 

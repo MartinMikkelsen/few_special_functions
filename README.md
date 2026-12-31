@@ -135,7 +135,7 @@ function, its error on the same points is shown for comparison.
 | `debye_function` | n ∈ {9.6, 30, 40, 100}, β ∈ [1, n + 1 − 1e-6], x ∈ [0.05, 40] | 7.2e-15 | — |
 | `dawson` | \|x\| ∈ [1e-10, 1e10] | 2.2e-16 | 8.3e-16 |
 | `voigt` | \|x\| ≤ 10⁶, y ∈ [0, 10³] | 1.2e-15 | 7.2e-15 |
-| `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1e3] | 7.1e-14 | 4.7e-16 |
+| `fresnel_c`, `fresnel_s` | \|x\| ∈ [1e-6, 1.8e16] | 3.1e-16 | 8.5e-10 |
 | `fresnel_c_complex`, `fresnel_s_complex`, `fresnel_e_complex` | \|z\| ≤ 6.5 | 3.7e-14 | — |
 | `marcum_q` | μ ∈ [0.5, 25], a, b ∈ [0, 30] | 5.0e-14 | 5.5e-14 |
 | `marcum_q` | values from 1e-300 to 1e-220: μ ∈ [0.5, 50], a ∈ [8, 22], b − a ∈ [32, 38] | 2.3e-13 | — |
