@@ -14,6 +14,7 @@
 //! | Expansion for large `ξ = 2√(xy)` | two consecutive terms are below `ε` of the sum | 500 terms |
 //! | Continued fraction for `I_μ/I_{μ−1}` | a correction is within `3e-15` of one | 2000 terms |
 //! | Series for `I_n(x)`, `x <= 700` | a term is below `3e-16` of the sum | 1000 terms |
+//! | Quadrature of the integral representation | absolute error `ε/4`, or `32 ε` of the integral | 20 000 subintervals |
 //! | Continued fraction of `Q(a, x)` | two depths agree to `4 ε` | depth 2²⁴ |
 //!
 //! Reaching a cap gives [`SpecialError::NoConvergence`] from the `*_checked`
@@ -26,7 +27,7 @@ use std::num::NonZeroU32;
 
 use crate::SpecialError;
 use crate::error::iteration_cap;
-use crate::numerics::{inc_gamma_q, legendre_fraction};
+use crate::numerics::{inc_gamma_q, integrate, legendre_fraction};
 
 const FAMILY: &str = "marcum_q";
 /// Cap on the terms of the series in `Q(μ + n, y)`.
@@ -38,6 +39,8 @@ const MAX_LARGE_XI_TERMS: usize = 500;
 const MAX_RATIO_TERMS: usize = 2000;
 /// Cap on the terms of the Bessel series.
 const MAX_BESSEL_TERMS: usize = 1000;
+/// Cap on the subintervals of the quadrature of the integral representation.
+const MAX_QUADRATURE_INTERVALS: usize = 20_000;
 
 // ─── Mathematical primitives ─────────────────────────────────────────────────
 
@@ -188,8 +191,14 @@ fn a_ratio(n: i32, mu: f64) -> f64 {
     (mu * mu - nh * nh) / (2.0 * n as f64)
 }
 
+/// r(0) − 1 for the function r(θ) of eq. (95), written so that it does not cancel
+/// near y = x + 1. `root` is √(1 + ξ²).
+fn r0_minus_one(x: f64, y: f64, root: f64) -> f64 {
+    (x + 1.0 - y) / (y * (1.0 + 2.0 * x / (1.0 + root)))
+}
+
 /// ζ²/2 from eq. (84), with Taylor expansion near δ = y − x − 1 ≈ 0.
-fn half_zeta2(x: f64, y: f64) -> f64 {
+fn half_zeta2(x: f64, y: f64, xi: f64) -> f64 {
     let delta = y - x - 1.0;
     if delta.abs() < 1e-3 {
         let z = delta / (2.0 * x + 1.0).powi(2);
@@ -207,53 +216,52 @@ fn half_zeta2(x: f64, y: f64) -> f64 {
             .sum();
         (2.0 * x + 1.0).powi(3) * s * s / 2.0
     } else {
-        let r = (1.0 + 4.0 * x * y).sqrt();
-        x + y - r + ((1.0 + r) / (2.0 * y)).ln()
+        // x + y − √(1 + ξ²) + ln r(0), without the cancellation of the first terms
+        let root = xi.hypot(1.0);
+        let gap = (y - x) / (y.sqrt() + x.sqrt());
+        let shift = r0_minus_one(x, y, root);
+        let log_r0 = if shift.abs() < 0.5 {
+            shift.ln_1p()
+        } else {
+            ((1.0 + root) / (2.0 * y)).ln()
+        };
+        gap * gap - 1.0 / (root + xi) + log_r0
     }
 }
 
-fn theta_over_sin(theta: f64) -> f64 {
-    if theta < 1e-4 {
-        1.0 + theta * theta / 6.0
+/// θ/sin θ − 1 for 0 < θ < π.
+fn theta_over_sin_minus_one(theta: f64) -> f64 {
+    let difference = if theta < 0.5 {
+        let t2 = theta * theta;
+        let tail = 1.0 - t2 / 72.0 * (1.0 - t2 / 110.0 * (1.0 - t2 / 156.0));
+        theta * t2 / 6.0 * (1.0 - t2 / 20.0 * (1.0 - t2 / 42.0 * tail))
     } else {
-        theta / theta.sin()
-    }
+        theta - theta.sin()
+    };
+    difference / theta.sin()
 }
 
-fn theta_prime_sin(theta: f64) -> f64 {
-    if theta < 1e-4 {
-        theta * theta * (theta * theta / 45.0 + 1.0 / 3.0)
-    } else {
-        1.0 - theta / theta.tan()
-    }
-}
+/// The integrand exp(m ψ(θ)) f(θ) of section 5. ψ(θ) and r(θ) − cos θ are small
+/// near θ = 0 and are formed from small terms.
+fn quadrature_integrand(theta: f64, m: f64, x: f64, y: f64, xi: f64) -> f64 {
+    let root = xi.hypot(1.0);
+    let ratio_minus_one = theta_over_sin_minus_one(theta);
+    let ratio = 1.0 + ratio_minus_one;
+    let rho = ratio.hypot(xi);
+    let rho_minus_root = ratio_minus_one * (ratio + 1.0) / (rho + root);
+    let half_sin = (theta / 2.0).sin();
+    let one_minus_cos = 2.0 * half_sin * half_sin;
 
-fn rho_val(theta_o: f64, xi: f64) -> f64 {
-    (theta_o * theta_o + xi * xi).sqrt()
-}
+    let growth = ratio_minus_one + rho_minus_root;
+    let psi = rho_minus_root - one_minus_cos * rho - (growth / (1.0 + root)).ln_1p();
 
-fn r_val(theta: f64, y: f64, xi: f64) -> f64 {
-    let tos = theta_over_sin(theta);
-    let xs = xi / tos;
-    (1.0 + (1.0 + xs * xs).sqrt()) * tos / (2.0 * y)
-}
-
-fn r_prime_sin(theta: f64, y: f64, xi: f64) -> f64 {
-    let tos = theta_over_sin(theta);
-    let xs = xi / tos;
-    (1.0 + 1.0 / (1.0 + xs * xs).sqrt()) * theta_prime_sin(theta) / (2.0 * y)
-}
-
-fn f_integrand(theta: f64, y: f64, xi: f64) -> f64 {
-    let r0 = r_val(theta, y, xi);
-    let d = r0 - theta.cos();
-    (r_prime_sin(theta, y, xi) - d * r0) / (d * d + theta.sin().powi(2))
-}
-
-fn psi_integrand(theta: f64, xi: f64) -> f64 {
-    let tos = theta_over_sin(theta);
-    let rv = rho_val(tos, xi);
-    theta.cos() * rv - (1.0 + xi * xi).sqrt() - ((tos + rv) / (1.0 + (1.0 + xi * xi).sqrt())).ln()
+    let r = (ratio + rho) / (2.0 * y);
+    let r_minus_cos = r0_minus_one(x, y, root) + growth / (2.0 * y) + one_minus_cos;
+    // 1 − θ/tan θ
+    let ratio_prime = ratio * one_minus_cos - ratio_minus_one;
+    let r_prime_sin = (1.0 + ratio / rho) * ratio_prime / (2.0 * y);
+    let sin = theta.sin();
+    (m * psi).exp() * (r_prime_sin - r_minus_cos * r) / (r_minus_cos * r_minus_cos + sin * sin)
 }
 
 fn f1_f2(x: f64, m: f64) -> (f64, f64) {
@@ -430,43 +438,32 @@ fn marcum_q_large_m(m: f64, x: f64, y: f64) -> Result<f64, SpecialError> {
     Ok(sum / weights)
 }
 
-// 4-point Gauss-Legendre nodes/weights on [−1,1] (Abramowitz & Stegun table 25.4).
-const GL4_X: [f64; 4] = [
-    -0.86113631159405258,
-    -0.33998104358485626,
-    0.33998104358485626,
-    0.86113631159405258,
-];
-const GL4_W: [f64; 4] = [
-    0.34785484513745386,
-    0.65214515486254614,
-    0.65214515486254614,
-    0.34785484513745386,
-];
-
-/// Quadrature fallback (section 5) using composite 4-point GL on 256 panels.
-fn marcum_q_quadrature(m: f64, x: f64, y: f64, xi: f64) -> f64 {
-    let upper = PI - 1.0 / 512.0;
-    let n_panels = 256_usize;
-    let h = upper / n_panels as f64;
-
-    let mut integral = 0.0;
-    for panel in 0..n_panels {
-        let a = panel as f64 * h;
-        let b = a + h;
-        let mid = (a + b) / 2.0;
-        let half = (b - a) / 2.0;
-        for (&t, &w) in GL4_X.iter().zip(GL4_W.iter()) {
-            let theta = mid + half * t;
-            integral += w * half * (m * psi_integrand(theta, xi)).exp() * f_integrand(theta, y, xi);
-        }
+/// Quadrature of the integral representation (section 5).
+///
+/// The integrand has a peak at θ = 0, which is narrower the closer y is to x + 1
+/// and the larger x and m are, so the quadrature is adaptive.
+fn marcum_q_quadrature(m: f64, x: f64, y: f64, xi: f64) -> Result<f64, SpecialError> {
+    let scale = (-m * half_zeta2(x, y, xi)).exp() / PI;
+    let complement = x + 1.0 >= y;
+    if scale == 0.0 {
+        return Ok(if complement { 1.0 } else { 0.0 });
     }
-    integral *= (-m * half_zeta2(x, y)).exp() / PI;
-    if x + 1.0 < y {
-        integral
+    // Where the integral is added to 1, only its absolute error matters.
+    let tolerance = if complement {
+        f64::EPSILON / 4.0 / scale
     } else {
-        1.0 + integral
-    }
+        0.0
+    };
+    let integral = scale
+        * integrate(
+            |theta| quadrature_integrand(theta, m, x, y, xi),
+            0.0,
+            PI - 1.0 / 512.0,
+            tolerance,
+            MAX_QUADRATURE_INTERVALS,
+            FAMILY,
+        )?;
+    Ok(if complement { 1.0 + integral } else { integral })
 }
 
 // ─── Core dispatch ────────────────────────────────────────────────────────────
@@ -488,7 +485,7 @@ fn marcum_q_modified(m: f64, x: f64, y: f64) -> Result<f64, SpecialError> {
     } else if f1 < y && y < f2 {
         marcum_q_large_m(m, x, y)?
     } else {
-        marcum_q_quadrature(m, x / m, y / m, xi / m)
+        marcum_q_quadrature(m, x / m, y / m, xi / m)?
     };
 
     if qv > 1.0 && qv < 1.0 + f64::EPSILON {
@@ -697,28 +694,6 @@ pub fn dq_db_order_one_checked(a: f64, b: f64) -> Result<f64, SpecialError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn gl4_rule_is_exact_to_degree_7() {
-        // An n-point Gauss-Legendre rule integrates polynomials up to degree
-        // 2n−1 exactly; ∫_{−1}^{1} x^k dx = 2/(k+1) for even k, 0 for odd k.
-        for k in 0..=7u32 {
-            let got: f64 = GL4_X
-                .iter()
-                .zip(GL4_W.iter())
-                .map(|(&x, &w)| w * x.powi(k as i32))
-                .sum();
-            let want = if k % 2 == 0 {
-                2.0 / (k as f64 + 1.0)
-            } else {
-                0.0
-            };
-            assert!(
-                (got - want).abs() < 1e-15,
-                "GL4 not exact for x^{k}: got {got:.17e}, want {want:.17e}"
-            );
-        }
-    }
 
     #[test]
     fn erfc_known() {

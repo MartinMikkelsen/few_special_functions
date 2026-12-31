@@ -419,6 +419,39 @@ def marcum_q_tiny_table() -> None:
     write("marcum_q_tiny", "Q_mu(a, b), as in marcum_q, between 1e-300 and 1e-220", ["mu", "a", "b", "value"], rows)
 
 
+def marcum_q_large_order_table() -> None:
+    """Large mu, with y = b^2/2 on both sides of x + mu -+ sqrt(4x + 2 mu), x = a^2/2, where the method changes."""
+    points = [(119.71845948377825, 56.03454824248284, 59.75684627097208),
+              (128.64629582516255, 57.167784196342296, 60.757125134019375), (300.0, 200.0, 203.0),
+              (657.123368944504, 290.88823124870305, 294.8658237900578)]
+    for mu, a in ((40.0, 8.0), (90.5, 20.0), (130.0, 60.0), (140.0, 60.0), (300.0, 30.0), (700.0, 100.0), (1000.0, 250.0)):
+        x = a * a / 2
+        ys = [x + mu + t * math.sqrt(4 * x + 2 * mu) for t in (-5.0, -2.0, -1.01, -0.99, 0.99, 1.01, 2.0, 5.0)]
+        points += [(mu, a, round(math.sqrt(2 * y), 6)) for y in ys if y > 0]
+    rows = []
+    for mu, a, b in points:
+        m, aa, bb = mpf(mu), mpf(a), mpf(b)
+        # The series of marcum_q_series, with Q(mu + k, y) from Q(mu, y) by its recurrence, whose terms are positive.
+        x, y = aa**2 / 2, bb**2 / 2
+        gamma_q = mpmath.gammainc(m, y, regularized=True)
+        step = mpmath.exp(m * mpmath.log(y) - y - mpmath.loggamma(m + 1))
+        weight, value, k = mpmath.exp(-x), mpf(0), 0
+        while k <= x or weight > value * mpf(10) ** (-DPS):
+            value += weight * gamma_q
+            gamma_q += step
+            k += 1
+            step *= y / (m + k)
+            weight *= x / k
+        # The integrand is close to a Gaussian of width 1; the smaller side is integrated.
+        f = lambda t: t * mpmath.exp((m - 1) * mpmath.log(t / aa) - (t**2 + aa**2) / 2) * mpmath.besseli(m - 1, aa * t)
+        upper = value < 0.5
+        ends = [bb + k for k in range(0, 17, 2)] if upper else [max(bb - k, 0) for k in range(16, -1, -2)]
+        check = mpmath.quad(f, ends)
+        agree(value if upper else 1 - value, check, f"Q_{mu}({a},{b})", rel=mpf(10) ** -20)
+        rows.append([fmt_float(mu), fmt_float(a), fmt_float(b), fmt(value)])
+    write("marcum_q_large_order", "Q_mu(a, b), as in marcum_q, at large mu", ["mu", "a", "b", "value"], rows)
+
+
 def marcum_q_db_table(name, points) -> None:
     rows = []
     for m, a, b in points:
@@ -1126,6 +1159,7 @@ TABLES = {
     "fresnel": fresnel_tables,
     "marcum_q": marcum_q_tables,
     "marcum_q_tiny": marcum_q_tiny_table,
+    "marcum_q_large_order": marcum_q_large_order_table,
     "parabolic_cylinder": parabolic_cylinder_tables,
     "whittaker": whittaker_tables,
     "whittaker_complex": whittaker_complex_tables,
