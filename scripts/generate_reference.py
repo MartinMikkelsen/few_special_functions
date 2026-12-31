@@ -925,26 +925,34 @@ def coulomb_large_argument_table() -> None:
 
 def kummer_regularized_table() -> None:
     rows = []
-    for a, b in ((0.7, 1.5), (2.3, 1.0), (-1.4, 3.0), (complex(1.0, 5.0), 4.0), (0.3, -2.0), (0.6, -1.5), (3.0, 12.0)):
-        for z in (30j, -80j, complex(5.0, 40.0), complex(-20.0, 25.0), complex(2.0, -8.0), 85.0, -85.0, 150j):
-            with mp.workdps(DPS + int(abs(z))):
-                aa, bb, zz = mpmath.mpmathify(a), mpmath.mpmathify(b), mpmath.mpmathify(z)
-                total, term, k = mpc(0), mpc(1), 0
-                while True:
-                    contribution = term * mpmath.rgamma(bb + k)
-                    total += contribution
-                    if k > abs(z) + 10 and abs(contribution) < abs(total) * mpf(10) ** (-DPS):
-                        break
-                    term *= (aa + k) * zz / (k + 1)
-                    k += 1
-                if b in (0.0, -1.0, -2.0):  # DLMF 13.2.5
-                    n = 1 - int(b)
-                    check = mpmath.rf(aa, n) / mpmath.factorial(n) * zz**n * mpmath.hyp1f1(aa + n, n + 1, zz)
-                else:
-                    check = mpmath.hyp1f1(aa, bb, zz) * mpmath.rgamma(bb)
-                agree(total, check, f"M/Gamma({a}, {b}, {z})", rel=mpf(10) ** -25)
-                rows.append([fmt_float(part) for v in (a, b, z) for part in (complex(v).real, complex(v).imag)]
-                            + complex_cols(total))
+    points = [(a, b, z)
+              for a, b in ((0.7, 1.5), (2.3, 1.0), (-1.4, 3.0), (complex(1.0, 5.0), 4.0), (0.3, -2.0), (0.6, -1.5),
+                           (3.0, 12.0))
+              for z in (30j, -80j, complex(5.0, 40.0), complex(-20.0, 25.0), complex(2.0, -8.0), 85.0, -85.0, 150j)]
+    # Large negative a, and a at and next to nonpositive integers.
+    points += [(a, b, z)
+               for a, b in ((complex(-23.4, 4.0), 47.4), (-26.2, 3.4), (-2.0 + 2.0**-45, -4.0), (-5.0 + 2.0**-43, -3.875),
+                            (-4.0, -12.0 + 2.0**-46))
+               for z in (complex(98.0, 22.0), complex(10.0, 0.75), 11j, complex(46.0, -18.0), complex(-1.5, -26.0))]
+    for a, b, z in points:
+        with mp.workdps(DPS + int(abs(z))):
+            aa, bb, zz = mpmath.mpmathify(a), mpmath.mpmathify(b), mpmath.mpmathify(z)
+            total, term, k = mpc(0), mpc(1), 0
+            while True:
+                contribution = term * mpmath.rgamma(bb + k)
+                total += contribution
+                if k > abs(z) + 10 and abs(contribution) < abs(total) * mpf(10) ** (-DPS):
+                    break
+                term *= (aa + k) * zz / (k + 1)
+                k += 1
+            if b <= 0 and b == int(b):  # DLMF 13.2.5
+                n = 1 - int(b)
+                check = mpmath.rf(aa, n) / mpmath.factorial(n) * zz**n * mpmath.hyp1f1(aa + n, n + 1, zz)
+            else:
+                check = mpmath.hyp1f1(aa, bb, zz) * mpmath.rgamma(bb)
+            agree(total, check, f"M/Gamma({a}, {b}, {z})", rel=mpf(10) ** -25)
+            rows.append([fmt_float(part) for v in (a, b, z) for part in (complex(v).real, complex(v).imag)]
+                        + complex_cols(total))
     write("kummer_regularized", "M(a, b, z) / Gamma(b) (DLMF 13.2.4)",
           ["a_re", "a_im", "b_re", "b_im", "z_re", "z_im", "m_re", "m_im"], rows)
 

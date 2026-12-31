@@ -8,8 +8,9 @@
 //!   expansion (DLMF section 5.11);
 //! - Kummer `M` and regularized `M`: the power series and Kummer's
 //!   transformation (DLMF section 13.2);
-//! - Tricomi `U` and, where its series cancels, Kummer `M`: the large-`z` expansion (DLMF section 13.7) and Taylor-series
-//!   integration of Kummer's equation (DLMF 13.2.1);
+//! - Tricomi `U` and, where its series cancels, Kummer `M`: the large-`z`
+//!   expansion (DLMF section 13.7) and Taylor-series integration of Kummer's
+//!   equation (DLMF 13.2.1);
 //! - Riemann zeta for real `s`: Euler–Maclaurin summation (DLMF section 25.2)
 //!   and the functional equation (DLMF section 25.4);
 //! - upper incomplete gamma: DLMF 8.7.1 and 8.9.2;
@@ -117,6 +118,9 @@ fn all_finite(values: &[Complex64]) -> bool {
 /// The terms of the Kummer series reach about `e^|z|` and its sum about
 /// `e^(Re z)`. Beyond this difference of the exponents the series is not used.
 const MAX_SERIES_LOSS: f64 = 3.0;
+
+/// Largest ratio of a term to the sum at which the Kummer series is accurate.
+const MAX_TERM_RATIO: f64 = 64.0;
 
 /// Largest `|z|` at which [`continue_regularized_series`] tries the series.
 const MAX_SERIES_START: f64 = 8.0;
@@ -293,8 +297,8 @@ impl CompensatedSum {
 /// `M(a, b, z) / Γ(b)`, with the same transformation, cap and treatment of
 /// non-finite arguments as [`kummer_m`].
 ///
-/// The power series (DLMF 13.2.4) is used where its terms do not cancel, and
-/// where it is a polynomial. Elsewhere the value comes from the two large-`z`
+/// The power series (DLMF 13.2.4) is used where its terms do not cancel, and,
+/// without the transformation, where it is a polynomial. Elsewhere the value comes from the two large-`z`
 /// expansions of `U` (DLMF 13.2.41) if both reach double precision, and
 /// otherwise from [`continue_regularized_series`].
 pub(crate) fn kummer_m_regularized(
@@ -306,11 +310,29 @@ pub(crate) fn kummer_m_regularized(
     if !all_finite(&[a, b, z]) {
         return Ok(COMPLEX_NAN);
     }
+    if is_nonpositive_integer(a) {
+        // A polynomial, whose terms cancel least for Re z < 0.
+        return Ok(regularized_series::<1>(a, b, z, family)?.solutions[0].0);
+    }
+    if is_nonpositive_integer(b) {
+        // DLMF 13.2.5 with n = 1 - b. The value is proportional to (a)_n, which
+        // can be small, and b - a would lose digits of it.
+        let n = 1.0 - b.re;
+        let mut factor = Complex64::new(1.0, 0.0);
+        let mut index = 0.0;
+        while index < n && all_finite(&[factor]) && factor.norm() > f64::MIN_POSITIVE {
+            factor *= (a + index) * z;
+            index += 1.0;
+        }
+        if index == n && all_finite(&[factor]) && factor.norm() > f64::MIN_POSITIVE {
+            return Ok(factor * kummer_m_regularized(a + n, (1.0 + n).into(), z, family)?);
+        }
+    }
     if z.re < 0.0 {
         return Ok(z.exp() * kummer_m_regularized(b - a, b, -z, family)?);
     }
-    if z.norm() - z.re <= MAX_SERIES_LOSS || is_nonpositive_integer(a) {
-        return Ok(regularized_series::<1>(a, b, z, family)?.solutions[0].0);
+    if let Some([value]) = accurate_regularized_series::<1>(a, b, z, family)? {
+        return Ok(value);
     }
     if let Some(value) = kummer_m_regularized_asymptotic(a, b, z) {
         return Ok(value);
@@ -419,6 +441,26 @@ fn regularized_series<const N: usize>(
     Err(SpecialError::no_convergence(family, max_terms))
 }
 
+/// The values of [`regularized_series`] at `z`, `Re z >= 0`, or `None` where its
+/// terms cancel. The series is summed only where the exponents allow an accurate
+/// sum, or where `a` is so close to a nonpositive integer that `M` is nearly a
+/// polynomial. There `1/Γ(a)` is small, and [`continue_regularized_series`]
+/// loses digits.
+fn accurate_regularized_series<const N: usize>(
+    a: Complex64,
+    b: Complex64,
+    z: Complex64,
+    family: &'static str,
+) -> Result<Option<[Complex64; N]>, SpecialError> {
+    let nearest = a.re.round();
+    let nearly_polynomial = nearest <= 0.0 && (a - nearest).norm() < 0.01;
+    if z.norm() - z.re > MAX_SERIES_LOSS && !nearly_polynomial {
+        return Ok(None);
+    }
+    let series = regularized_series::<N>(a, b, z, family)?;
+    Ok((series.loss <= MAX_TERM_RATIO).then(|| series.solutions.map(|(value, _)| value)))
+}
+
 /// The values of [`regularized_series`] at `z`, `Re z >= 0`, where the series
 /// itself cancels: it is summed at a smaller argument on the ray through `z`
 /// and Kummer's equation, with its derivatives in `a` and `b`, is integrated
@@ -503,10 +545,8 @@ pub(crate) fn kummer_m_regularized_with_parameter_derivatives(
         let exp_z = z.exp();
         return Ok([exp_z * value, -exp_z * d_first, exp_z * (d_first + d_b)]);
     }
-    if z.norm() - z.re <= MAX_SERIES_LOSS {
-        return Ok(regularized_series::<3>(a, b, z, family)?
-            .solutions
-            .map(|(value, _)| value));
+    if let Some(values) = accurate_regularized_series::<3>(a, b, z, family)? {
+        return Ok(values);
     }
     continue_regularized_series::<3>(a, b, z, family)
 }
