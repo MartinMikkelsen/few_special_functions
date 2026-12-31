@@ -287,20 +287,26 @@ def voigt_quad(x, y):
 def voigt_tables() -> None:
     xs = [0.0, 0.1, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 5.5, 7.0, 10.0, 15.0, 30.0, 70.0, 100.0, 300.0, 1e3, 1e4, 1e6, -1.5]
     ys = [0.0, 1e-12, 1e-8, 1e-6, 1e-4, 1e-3, 0.01, 0.03, 0.1, 0.3, 0.5, 0.7, 1.0, 2.0, 5.0, 10.0, 30.0, 70.0, 100.0, 1e3]
+    points = [(x, y) for x in xs for y in ys]
+    contour_limit = 0.5
+    contour_neighbors = [math.nextafter(contour_limit, direction) for direction in (0.0, math.inf)]
+    points += [(x, y) for x in (0.0, 1.0, 6.0, 12.0) for y in contour_neighbors]
+    for y in (1e-30, 0.1, 0.5, 1.0, 30.0):
+        edge = math.sqrt(100**2 - y*y)
+        points += [(edge + delta, y) for delta in (-1e-10, 0.0, 1e-10)]
     rows = []
-    for x in xs:
-        for y in ys:
-            xx, yy = mpf(x), mpf(y)
-            if y == 0:
-                value = mpmath.exp(-xx**2)
-            else:
-                z = mpc(xx, yy)
-                # Re w loses about log10(|w| / Re w) <= log10(1 + |x|/y) digits to cancellation.
-                with mp.workdps(DPS + 20 + int(mpmath.log10(1 + abs(xx) / yy))):
-                    value = (mpmath.exp(-z**2) * mpmath.erfc(-1j * z)).real
-                if abs(x) <= 1e3:
-                    agree(value, voigt_quad(xx, yy), f"voigt({x}, {y})", rel=mpf(10) ** -25)
-            rows.append([fmt_float(x), fmt_float(y), fmt(value), fmt_float(sc.wofz(complex(x, y)).real)])
+    for x, y in points:
+        xx, yy = mpf(x), mpf(y)
+        if y == 0:
+            value = mpmath.exp(-xx**2)
+        else:
+            z = mpc(xx, yy)
+            # Re w loses about log10(|w| / Re w) <= log10(1 + |x|/y) digits to cancellation.
+            with mp.workdps(DPS + 20 + int(mpmath.log10(1 + abs(xx) / yy))):
+                value = (mpmath.exp(-z**2) * mpmath.erfc(-1j * z)).real
+            if abs(x) <= 1e3:
+                agree(value, voigt_quad(xx, yy), f"voigt({x}, {y})", rel=mpf(10) ** -25)
+        rows.append([fmt_float(x), fmt_float(y), fmt(value), fmt_float(sc.wofz(complex(x, y)).real)])
     write("voigt", "K(x, y) = (y/pi) int exp(-t^2)/((x-t)^2+y^2) dt = Re w(x + i y)",
           ["x", "y", "value", "scipy"], rows)
 
