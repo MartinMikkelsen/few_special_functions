@@ -36,8 +36,8 @@ use crate::SpecialError;
 use crate::error::iteration_cap;
 use crate::numerics::{
     ErrorGrowth, cancels, gamma_complex, integrate, integrate_power_singularity,
-    is_nonpositive_integer, kummer_m_series, log_gamma_complex, reciprocal_gamma,
-    reciprocal_gamma_offset, tricomi_u_with_loss,
+    is_nonpositive_integer, kummer_m, kummer_m_series, kummer_m_terms_may_cancel,
+    log_gamma_complex, reciprocal_gamma, reciprocal_gamma_offset, tricomi_u_with_loss,
 };
 use num_complex::Complex64;
 use std::f64::consts::PI;
@@ -55,6 +55,10 @@ const PROPAGATION_STEP: f64 = 0.002;
 const MAX_QUADRATURE_INTERVALS: usize = 20_000;
 /// Cap on the steps of the recurrence in `kappa`.
 const MAX_RECURRENCE_STEPS: usize = 1000;
+/// Peak-term-to-value ratio above which the direct Kummer sum may lose digits.
+const MAX_M_SERIES_LOSS: f64 = 1024.0;
+/// Bound for the omitted algebraic branch of the Whittaker M asymptotic form.
+const MAX_M_ASYMPTOTIC_SECONDARY: f64 = 1e-14;
 
 const NAN: Complex64 = Complex64::new(f64::NAN, f64::NAN);
 
@@ -124,6 +128,21 @@ fn half_plus_difference(mu: Complex64, kappa: Complex64) -> (Complex64, Complex6
     (rounded, error - (rounded - sum))
 }
 
+/// Whether the algebraic branch omitted by [`m_asymptotic`] is negligible.
+///
+/// Its leading ratio to the exponential branch is
+/// `exp(-z + 2 kappa log(z)) Gamma(a) / Gamma(b-a)`, with the phase factor
+/// `exp(±i pi a)`. Use the larger phase magnitude so this test is conservative
+/// in either half-plane.
+fn m_asymptotic_secondary_is_small(kappa: Complex64, mu: Complex64, z: Complex64) -> bool {
+    let (a, a_error) = half_plus_difference(mu, kappa);
+    let (b_minus_a, b_minus_a_error) = half_plus_difference(mu, -kappa);
+    let a = a + a_error;
+    let b_minus_a = b_minus_a + b_minus_a_error;
+    let log_ratio = -z + 2.0 * kappa * z.ln() + log_gamma_complex(a) - log_gamma_complex(b_minus_a);
+    finite(log_ratio) && log_ratio.re + PI * a.im.abs() < MAX_M_ASYMPTOTIC_SECONDARY.ln()
+}
+
 /// Whether a parameter from [`half_plus_difference`] makes the Kummer series of
 /// `z` a polynomial. For `|z| > 10` this allows for its rounding error: the
 /// methods for other parameters would lose the polynomial there, as it can be
@@ -191,6 +210,7 @@ fn scaled_kummer_m(
     b_minus_a: (Complex64, Complex64),
     b: Complex64,
     z: Complex64,
+    use_stable_kummer: bool,
 ) -> Result<Estimate, SpecialError> {
     // Kummer's transformation (DLMF 13.2.39) gives a series without
     // cancellation on the negative real axis. A polynomial is summed as it is:
@@ -206,28 +226,90 @@ fn scaled_kummer_m(
     } else {
         error
     };
-    let (value, size) = kummer_m_series(parameter, error, b, z, FAMILY)?;
+    let direct = kummer_m_series(parameter, error, b, z, FAMILY);
+    let stable = use_stable_kummer
+        && z.norm() > 10.0
+        && kummer_m_terms_may_cancel(z)
+        && !terminates((parameter, error), z)
+        && match &direct {
+            Ok((value, size)) => {
+                Estimate {
+                    value: *value,
+                    size: *size,
+                }
+                .loss()
+                    > MAX_M_SERIES_LOSS
+            }
+            Err(_) => true,
+        };
+    let (value, size) = if stable {
+        // The Whittaker-specific series used to sum M directly even when its
+        // terms are much larger than its value. The term-size estimate avoids
+        // switching for moderate complex arguments where the series is still
+        // accurate. Use the shared regularized Kummer path once it has lost
+        // digits; it includes both large-z branches and continues from a small
+        // argument if their asymptotic forms cancel.
+        let value = kummer_m(parameter + error, b, z, FAMILY)?;
+        (value, 1e-12 * value.norm())
+    } else {
+        direct?
+    };
     Ok((-z / 2.0).exp() * Estimate { value, size })
 }
 
 fn m_formula(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Estimate, SpecialError> {
+    m_formula_with_stable_kummer(kappa, mu, z, false)
+}
+
+fn m_formula_for_m(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+) -> Result<Estimate, SpecialError> {
+    m_formula_with_stable_kummer(kappa, mu, z, true)
+}
+
+fn m_formula_with_stable_kummer(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+    use_stable_kummer: bool,
+) -> Result<Estimate, SpecialError> {
     let a = half_plus_difference(mu, kappa);
     let b_minus_a = half_plus_difference(mu, -kappa);
     let power = ((mu + 0.5) * z.ln()).exp();
-    Ok(power * scaled_kummer_m(a, b_minus_a, 2.0 * mu + 1.0, z)?)
+    Ok(power * scaled_kummer_m(a, b_minus_a, 2.0 * mu + 1.0, z, use_stable_kummer)?)
 }
 
 fn d_m_formula(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Estimate, SpecialError> {
+    d_m_formula_with_stable_kummer(kappa, mu, z, false)
+}
+
+fn d_m_formula_for_m(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+) -> Result<Estimate, SpecialError> {
+    d_m_formula_with_stable_kummer(kappa, mu, z, true)
+}
+
+fn d_m_formula_with_stable_kummer(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+    use_stable_kummer: bool,
+) -> Result<Estimate, SpecialError> {
     let a = half_plus_difference(mu, kappa);
     let b_minus_a = half_plus_difference(mu, -kappa);
     let b = 2.0 * mu + 1.0;
     let power = ((mu + 0.5) * z.ln()).exp();
-    let value = scaled_kummer_m(a, b_minus_a, b, z)?;
+    let value = scaled_kummer_m(a, b_minus_a, b, z, use_stable_kummer)?;
     // dM(a, b, z)/dz = (a/b) M(a + 1, b + 1, z)
     let factor = (a.0 + a.1) / b;
     let mut sum = (-0.5 + (mu + 0.5) / z) * value;
     if factor != Complex64::new(0.0, 0.0) {
-        sum = sum + factor * scaled_kummer_m((a.0 + 1.0, a.1), b_minus_a, b + 1.0, z)?;
+        sum = sum
+            + factor * scaled_kummer_m((a.0 + 1.0, a.1), b_minus_a, b + 1.0, z, use_stable_kummer)?;
     }
     Ok(power * sum)
 }
@@ -283,15 +365,16 @@ fn m_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, Sp
     if !m_is_polynomial(kappa, mu, z) {
         if z.re > 0.0
             && z.norm() > 300.0
+            && m_asymptotic_secondary_is_small(kappa, mu, z)
             && let Some(value) = m_asymptotic(kappa, mu, z)
         {
             return Ok(value);
         }
-        if z.norm() > 10.0 && z.re <= z.norm() / 4.0 {
+        if z.norm() > 300.0 && z.re < 0.0 && z.re <= z.norm() / 4.0 {
             return Ok(propagate_m(kappa, mu, z)?.0);
         }
     }
-    Ok(m_formula(kappa, mu, z)?.value)
+    Ok(m_formula_for_m(kappa, mu, z)?.value)
 }
 
 /// Loss up to which the result of the first method, [`w_connection`], is used.
@@ -940,11 +1023,14 @@ pub fn d_whittaker_m_complex_checked(
     if !in_complex_domain(kappa, mu, z, true) {
         return Ok(NAN);
     }
-    if z.norm() > 10.0 && z.re <= z.norm() / 4.0 && !m_is_polynomial(kappa, mu, z) {
+    if z.norm() > 300.0 && z.re < 0.0 && !m_is_polynomial(kappa, mu, z) {
         return Ok(propagate_m(kappa, mu, z)?.1);
     }
-    if m_is_polynomial(kappa, mu, z) || z.re <= 0.0 || z.norm() <= 300.0 {
+    if m_is_polynomial(kappa, mu, z) {
         return Ok(d_m_formula(kappa, mu, z)?.value);
+    }
+    if z.re <= 0.0 || z.norm() <= 300.0 {
+        return Ok(d_m_formula_for_m(kappa, mu, z)?.value);
     }
     let value = m_core(kappa, mu, z)?;
     let a = mu - kappa + 0.5;

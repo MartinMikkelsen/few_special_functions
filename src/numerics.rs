@@ -121,6 +121,11 @@ const MAX_SERIES_LOSS: f64 = 3.0;
 
 /// Largest ratio of a term to the sum at which the Kummer series is accurate.
 const MAX_TERM_RATIO: f64 = 64.0;
+/// Whether the Kummer series has enough geometric cancellation to use its
+/// regularized evaluation path.
+pub(crate) fn kummer_m_terms_may_cancel(z: Complex64) -> bool {
+    z.norm() - z.re > MAX_SERIES_LOSS
+}
 
 /// Largest `|z|` at which [`continue_regularized_series`] tries the series.
 const MAX_SERIES_START: f64 = 8.0;
@@ -145,7 +150,7 @@ pub(crate) fn kummer_m(
     if z.re < 0.0 {
         return Ok(z.exp() * kummer_m(b - a, b, -z, family)?);
     }
-    if z.norm() - z.re > MAX_SERIES_LOSS
+    if kummer_m_terms_may_cancel(z)
         && !is_nonpositive_integer(a)
         && let gamma = gamma_complex(b)
         && all_finite(&[gamma])
