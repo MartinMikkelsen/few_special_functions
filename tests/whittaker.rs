@@ -103,6 +103,28 @@ fn complex_values_match_julia() {
 }
 
 #[test]
+fn large_negative_complex_m_preserves_conjugate_symmetry() {
+    let kappa = Complex64::new(0.3, 0.0);
+    let mu = Complex64::new(0.7, 0.0);
+    for z in [
+        Complex64::new(-300.01, 0.1),
+        Complex64::new(-660.0, 0.1),
+        Complex64::new(-700.0, 1.0),
+    ] {
+        relative(
+            whittaker_m_complex(kappa, mu, z.conj()),
+            whittaker_m_complex(kappa, mu, z).conj(),
+            2e-12,
+        );
+        relative(
+            d_whittaker_m_complex(kappa, mu, z.conj()),
+            d_whittaker_m_complex(kappa, mu, z).conj(),
+            2e-12,
+        );
+    }
+}
+
+#[test]
 fn elementary_and_large_argument_cases() {
     for z in [0.1, 1.0, 100.0] {
         relative(
