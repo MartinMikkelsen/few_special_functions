@@ -56,8 +56,13 @@ const PROPAGATION_STEP: f64 = 0.002;
 const MAX_QUADRATURE_INTERVALS: usize = 20_000;
 /// Cap on the steps of the recurrence in `kappa`.
 const MAX_RECURRENCE_STEPS: usize = 1000;
-/// Peak-term-to-value ratio above which the direct Kummer sum may lose digits.
+/// Peak-term-to-value ratio above which a cancelling direct Kummer sum may lose digits.
 const MAX_M_SERIES_LOSS: f64 = 1024.0;
+/// Maximum estimated loss accepted for Whittaker M and its derivative.
+/// A stricter limit leaves margin for conditioning not captured by a single
+/// Kummer series' term-size estimate. It is also the point where an alternate
+/// Kummer method is tried before rejecting the direct sum.
+const MAX_WHITTAKER_M_LOSS: f64 = 1e12;
 /// Bound for the omitted algebraic branch of the Whittaker M asymptotic form.
 const MAX_M_ASYMPTOTIC_SECONDARY: f64 = 1e-14;
 
@@ -205,6 +210,17 @@ impl std::ops::Mul<Estimate> for Complex64 {
     }
 }
 
+fn checked_m_estimate(estimate: Estimate) -> Result<Complex64, SpecialError> {
+    if !finite(estimate.value)
+        || estimate.value == Complex64::new(0.0, 0.0)
+        || estimate.loss() <= MAX_WHITTAKER_M_LOSS
+    {
+        Ok(estimate.value)
+    } else {
+        Err(SpecialError::LossOfAccuracy { family: FAMILY })
+    }
+}
+
 /// `exp(-z/2) M(a, b, z)` for `a` and `b - a` from [`half_plus_difference`].
 fn scaled_kummer_m(
     a: (Complex64, Complex64),
@@ -231,10 +247,12 @@ fn scaled_kummer_m(
         .map(|(value, size)| Estimate { value, size });
     let stable = use_stable_kummer
         && z.norm() > 10.0
-        && kummer_m_terms_may_cancel(z)
         && !terminates((parameter, error), z)
         && match &direct {
-            Ok(estimate) => estimate.loss() > MAX_M_SERIES_LOSS,
+            Ok(estimate) => {
+                let loss = estimate.loss();
+                loss > MAX_KUMMER_LOSS || (kummer_m_terms_may_cancel(z) && loss > MAX_M_SERIES_LOSS)
+            }
             Err(_) => true,
         };
     let (value, size) = if stable {
@@ -387,7 +405,7 @@ fn m_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, Sp
             return Ok(propagate_m(kappa, mu, z)?.0);
         }
     }
-    Ok(m_formula_for_m(kappa, mu, z)?.value)
+    checked_m_estimate(m_formula_for_m(kappa, mu, z)?)
 }
 
 /// Loss up to which the result of the first method, [`w_connection`], is used.
@@ -1051,10 +1069,10 @@ pub fn d_whittaker_m_complex_checked(
         return Ok(propagate_m(kappa, mu, z)?.1);
     }
     if m_is_polynomial(kappa, mu, z) {
-        return Ok(d_m_formula(kappa, mu, z)?.value);
+        return checked_m_estimate(d_m_formula(kappa, mu, z)?);
     }
     if z.re <= 0.0 || z.norm() <= 300.0 {
-        return Ok(d_m_formula_for_m(kappa, mu, z)?.value);
+        return checked_m_estimate(d_m_formula_for_m(kappa, mu, z)?);
     }
     let value = m_core(kappa, mu, z)?;
     let a = mu - kappa + 0.5;
@@ -1283,6 +1301,45 @@ pub fn d_whittaker_w_complex_checked(
 mod tests {
     use super::*;
     use crate::error::with_iteration_cap;
+
+    #[test]
+    fn negative_mu_whittaker_m_rejects_high_estimated_loss() {
+        let accurate_case = (
+            Complex64::new(-39.46353224925701, -5.3699990907822155),
+            Complex64::new(-0.9039373689070196, -1.4111595824277519),
+            Complex64::new(-45.74622343535925, 9.581446562688235),
+        );
+        let (kappa, mu, z) = accurate_case;
+        let actual_m = whittaker_m_complex_checked(kappa, mu, z).unwrap();
+        let actual_dm = d_whittaker_m_complex_checked(kappa, mu, z).unwrap();
+        let expected_m = Complex64::new(-88.71287702754374, -49.87108116765831);
+        let expected_dm = Complex64::new(55.49758581332683, -58.09900028073601);
+        assert!((actual_m - expected_m).norm() / expected_m.norm() < 1e-10);
+        assert!((actual_dm - expected_dm).norm() / expected_dm.norm() < 1e-10);
+
+        let cases = [
+            (
+                Complex64::new(34.80423836688942, -8.674225464860907),
+                Complex64::new(-0.9335290837266825, -5.176359798528891),
+                Complex64::new(42.48527234862591, -8.475003853245267),
+            ),
+            (
+                Complex64::new(-9.059152297314228, -0.9352624156454752),
+                Complex64::new(-1.6535497436597169, -8.742634218030613),
+                Complex64::new(16.919225505155183, 43.43847670867225),
+            ),
+            (
+                Complex64::new(-5.294675586642427, 1.421597729940288),
+                Complex64::new(-1.5642492383949573, -8.062350191224947),
+                Complex64::new(4.734233815088075, 41.10982462421954),
+            ),
+        ];
+        let expected = Err(SpecialError::LossOfAccuracy { family: FAMILY });
+        for (kappa, mu, z) in cases {
+            assert_eq!(whittaker_m_complex_checked(kappa, mu, z), expected);
+            assert_eq!(d_whittaker_m_complex_checked(kappa, mu, z), expected);
+        }
+    }
 
     #[test]
     fn row_186_whittaker_m_and_derivative_report_loss_of_accuracy() {
