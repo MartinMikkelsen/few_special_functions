@@ -25,14 +25,15 @@
 //! functions and NaN from the others. The large-`z` asymptotic series are
 //! summed until a term falls below `ε/16` of the sum; where the terms start to
 //! grow, or 1 000 terms are not enough, another method is used instead. The
-//! terminating series of `W` is summed exactly for orders up to 1 000.
+//! terminating series of `W` is summed to its end for orders up to 1 000, unless
+//! its terms cancel.
 
 use crate::SpecialError;
 use crate::error::iteration_cap;
 use crate::numerics::{
-    ErrorGrowth, gamma_complex, integrate, integrate_power_singularity, is_nonpositive_integer,
-    kummer_m_series, log_gamma_complex, reciprocal_gamma, reciprocal_gamma_offset,
-    tricomi_u_with_loss,
+    ErrorGrowth, cancels, gamma_complex, integrate, integrate_power_singularity,
+    is_nonpositive_integer, kummer_m_series, log_gamma_complex, reciprocal_gamma,
+    reciprocal_gamma_offset, tricomi_u_with_loss,
 };
 use num_complex::Complex64;
 use std::f64::consts::PI;
@@ -361,17 +362,6 @@ fn w_from_u(
     ]
 }
 
-/// The relative change of U, in units of `ε`, that the rounding error of `a` can
-/// cause next to a nonpositive integer `a`, where the factor `1/Γ(a)` of the
-/// term that dominates as `z → 0` is proportional to the distance from it.
-fn offset_loss((a, error): (Complex64, Complex64)) -> f64 {
-    if a.re < 0.5 && error != Complex64::new(0.0, 0.0) {
-        error.norm() / (f64::EPSILON * (a + error - a.re.round()).norm())
-    } else {
-        0.0
-    }
-}
-
 /// W and W' from Tricomi's U by integration of Kummer's equation, for
 /// `Re mu >= 0`. This is regular at integer `2 mu` and does not cancel at large
 /// `z`.
@@ -380,9 +370,16 @@ fn w_from_integration(
     mu: Complex64,
     z: Complex64,
 ) -> Result<[Estimate; 2], SpecialError> {
-    let a = half_plus_difference(mu, kappa);
-    let (u, derivative, loss) = tricomi_u_with_loss(a.0, 2.0 * mu + 1.0, z, FAMILY)?;
-    let loss = loss + offset_loss(a);
+    let (a, error) = half_plus_difference(mu, kappa);
+    let (u, derivative, loss) = tricomi_u_with_loss(a, 2.0 * mu + 1.0, z, FAMILY)?;
+    // The loss covers rounding errors of `a` that are small relative to its
+    // distance from a nonpositive integer. An `a` that is rounded to that
+    // integer lacks the term that dominates as `z → 0`.
+    let loss = if is_nonpositive_integer(a) && error != Complex64::new(0.0, 0.0) {
+        f64::INFINITY
+    } else {
+        loss
+    };
     Ok(w_from_u(
         mu,
         z,
@@ -398,18 +395,22 @@ fn w_from_integration(
 ///
 /// U is the minimal solution as `a → +∞`, but at small `z` and large `mu` it is
 /// not the dominant one for decreasing `a`, so the growth of errors is measured.
+///
+/// Next to a nonpositive integer `a`, one factor `a + n` of the coefficients is
+/// next to zero. It includes the rounding error of `a`, so that it is accurate
+/// relative to its own size.
 fn w_from_recurrence(
     kappa: Complex64,
     mu: Complex64,
     z: Complex64,
 ) -> Result<Option<[Estimate; 2]>, SpecialError> {
-    let a = half_plus_difference(mu, kappa);
+    let (a, error) = half_plus_difference(mu, kappa);
     let b = 2.0 * mu + 1.0;
-    let steps = (-a.0.re).floor() + 1.0;
+    let steps = (-a.re).floor() + 1.0;
     if steps > MAX_RECURRENCE_STEPS as f64 {
         return Ok(None);
     }
-    let mut k = a.0 + steps;
+    let mut k = a + steps;
     let (mut previous, _, previous_loss) = tricomi_u_with_loss(k + 1.0, b, z, FAMILY)?;
     let (mut current, _, current_loss) = tricomi_u_with_loss(k, b, z, FAMILY)?;
     let mut growth = ErrorGrowth::new();
@@ -417,8 +418,9 @@ fn w_from_recurrence(
     let scale_at = |k: Complex64| (k * (k - b + 1.0)).norm().max(1.0).sqrt();
     let mut scale = scale_at(k);
     for _ in 0..steps as usize {
-        let step =
-            |(u, v): (Complex64, Complex64)| (v, (2.0 * k - b + z) * v - k * (k - b + 1.0) * u);
+        let step = |(u, v): (Complex64, Complex64)| {
+            (v, (2.0 * k - b + z) * v - (k + error) * (k - b + 1.0) * u)
+        };
         let across = ErrorGrowth::across((previous * scale, current));
         let across = step((across.0 / scale, across.1));
         (previous, current) = step((previous, current));
@@ -427,10 +429,9 @@ fn w_from_recurrence(
         growth.record((previous * scale, current), (across.0 * scale, across.1));
     }
     let size = current.norm().max(previous.norm() * scale);
-    let loss =
-        previous_loss.max(current_loss) * growth.loss() * size / current.norm() + offset_loss(a);
+    let loss = previous_loss.max(current_loss) * growth.loss() * size / current.norm();
     // z dU/dz = a (a-b+1) U(a+1) - a U(a) (DLMF section 13.3)
-    let derivative = a.0 * ((a.0 - b + 1.0) * previous - current);
+    let derivative = a * ((a - b + 1.0) * previous - current);
     Ok(Some(w_from_u(
         mu,
         z,
@@ -586,21 +587,29 @@ fn w_log_prefactor(kappa: f64, z: f64) -> f64 {
 ///
 /// The series `W = exp(-z/2) z^kappa Σ_k (1/2+mu-kappa)_k (1/2-mu-kappa)_k / (k! (-z)^k)`
 /// then terminates after `k = N`, which is DLMF 13.18.17 written in powers of
-/// `1/z`.
-fn w_terminating(kappa: f64, mu: f64, z: f64, order: usize) -> (f64, f64) {
+/// `1/z`. Its terms alternate in sign, and `None` is returned where they cancel.
+fn w_terminating(kappa: f64, mu: f64, z: f64, order: usize) -> Option<(f64, f64)> {
     let a = 0.5 + mu - kappa;
-    let mut term = 1.0;
-    let mut value = 0.0;
-    let mut derivative = 0.0;
+    let mut term = 1.0_f64;
+    let mut value = 0.0_f64;
+    let mut derivative = 0.0_f64;
+    let mut peak = 0.0_f64;
+    let mut derivative_peak = 0.0_f64;
     for k in 0..=order {
         let kf = k as f64;
         value += term;
+        peak = peak.max(term.abs());
         // d/dz z^(kappa-k) exp(-z/2) = z^(kappa-k) exp(-z/2) ((kappa-k)/z - 1/2)
-        derivative += term * ((kappa - kf) / z - 0.5);
+        let derivative_term = term * ((kappa - kf) / z - 0.5);
+        derivative += derivative_term;
+        derivative_peak = derivative_peak.max(derivative_term.abs());
         term *= -(a + kf) * (a - 2.0 * mu + kf) / ((kf + 1.0) * z);
     }
+    if cancels(peak, value.abs()) || cancels(derivative_peak, derivative.abs()) {
+        return None;
+    }
     let prefactor = w_log_prefactor(kappa, z).exp();
-    (prefactor * value, prefactor * derivative)
+    Some((prefactor * value, prefactor * derivative))
 }
 
 /// The order `N` of [`w_terminating`] if `kappa - mu - 1/2` is a non-negative
@@ -666,8 +675,10 @@ fn w_real_integral(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
 
 /// W for real parameters, `mu >= 0` and `z > 0`.
 fn w_real_value(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
-    if let Some(order) = terminating_order(kappa, mu) {
-        return Ok(w_terminating(kappa, mu, z, order).0);
+    if let Some(order) = terminating_order(kappa, mu)
+        && let Some((value, _)) = w_terminating(kappa, mu, z, order)
+    {
+        return Ok(value);
     }
     if let Some((value, _)) = w_asymptotic(kappa.into(), mu.into(), z.into()) {
         return Ok(value.re);
@@ -689,8 +700,10 @@ fn w_real_value(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
 fn w_real_derivative(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
     // W is even in mu.
     let mu = mu.abs();
-    if let Some(order) = terminating_order(kappa, mu) {
-        return Ok(w_terminating(kappa, mu, z, order).1);
+    if let Some(order) = terminating_order(kappa, mu)
+        && let Some((_, derivative)) = w_terminating(kappa, mu, z, order)
+    {
+        return Ok(derivative);
     }
     let a = half_plus_difference(mu.into(), kappa.into()).0.re;
     // Near a = -N, N >= 1, the recurrence for W' loses digits. Keep the
