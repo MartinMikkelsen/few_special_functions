@@ -22,10 +22,10 @@
 //! | Recurrence in `κ` for `W` | after `⌈κ − µ − 1/2⌉` steps | 1 000 steps, then not used |
 //!
 //! Reaching a cap gives [`SpecialError::NoConvergence`] from the `*_checked`
-//! functions and NaN from the others. For `W` and its derivative they also give
-//! [`SpecialError::LossOfAccuracy`] and NaN where the estimated growth of the
-//! rounding errors exceeds `1e13` for every method, so that few or no digits
-//! would be correct.
+//! functions and NaN from the others. For `M` and `M'`, and for `W` and `W'`,
+//! they also give [`SpecialError::LossOfAccuracy`] and NaN when the available
+//! Kummer paths or the Whittaker methods estimate that few or no digits would
+//! be correct.
 //!
 //! The large-`z` asymptotic series are summed until a term falls below `ε/16` of
 //! the sum; where the terms start to grow, or 1 000 terms are not enough, another
@@ -35,9 +35,10 @@
 use crate::SpecialError;
 use crate::error::iteration_cap;
 use crate::numerics::{
-    ErrorGrowth, cancels, gamma_complex, integrate, integrate_power_singularity,
-    is_nonpositive_integer, kummer_m, kummer_m_series, kummer_m_terms_may_cancel,
-    log_gamma_complex, reciprocal_gamma, reciprocal_gamma_offset, tricomi_u_with_loss,
+    ErrorGrowth, KUMMER_ESTIMATE_TIE_FACTOR, MAX_KUMMER_LOSS, cancels, gamma_complex, integrate,
+    integrate_power_singularity, is_nonpositive_integer, kummer_m_series,
+    kummer_m_terms_may_cancel, kummer_m_with_loss, log_gamma_complex, reciprocal_gamma,
+    reciprocal_gamma_offset, tricomi_u_with_loss,
 };
 use num_complex::Complex64;
 use std::f64::consts::PI;
@@ -226,20 +227,14 @@ fn scaled_kummer_m(
     } else {
         error
     };
-    let direct = kummer_m_series(parameter, error, b, z, FAMILY);
+    let direct = kummer_m_series(parameter, error, b, z, FAMILY)
+        .map(|(value, size)| Estimate { value, size });
     let stable = use_stable_kummer
         && z.norm() > 10.0
         && kummer_m_terms_may_cancel(z)
         && !terminates((parameter, error), z)
         && match &direct {
-            Ok((value, size)) => {
-                Estimate {
-                    value: *value,
-                    size: *size,
-                }
-                .loss()
-                    > MAX_M_SERIES_LOSS
-            }
+            Ok(estimate) => estimate.loss() > MAX_M_SERIES_LOSS,
             Err(_) => true,
         };
     let (value, size) = if stable {
@@ -248,11 +243,29 @@ fn scaled_kummer_m(
         // switching for moderate complex arguments where the series is still
         // accurate. Use the shared regularized Kummer path once it has lost
         // digits; it includes both large-z branches and continues from a small
-        // argument if their asymptotic forms cancel.
-        let value = kummer_m(parameter + error, b, z, FAMILY)?;
-        (value, 1e-12 * value.norm())
+        // argument if their asymptotic forms cancel. Keep its estimated loss
+        // so the caller can compare this formula with its other methods.
+        let stable = kummer_m_with_loss(parameter + error, b, z, FAMILY);
+        match (direct, stable) {
+            (Ok(direct), Ok(stable)) => {
+                if direct.loss() * KUMMER_ESTIMATE_TIE_FACTOR < stable.loss {
+                    (direct.value, direct.size)
+                } else {
+                    (stable.value, stable.loss * stable.value.norm())
+                }
+            }
+            (Ok(direct), Err(_)) if direct.loss() <= MAX_KUMMER_LOSS => (direct.value, direct.size),
+            (Err(_), Ok(stable)) => (stable.value, stable.loss * stable.value.norm()),
+            (Ok(_), Err(_)) => return Err(SpecialError::LossOfAccuracy { family: FAMILY }),
+            (Err(SpecialError::LossOfAccuracy { .. }), Err(_))
+            | (Err(_), Err(SpecialError::LossOfAccuracy { .. })) => {
+                return Err(SpecialError::LossOfAccuracy { family: FAMILY });
+            }
+            (Err(error), Err(_)) => return Err(error),
+        }
     } else {
-        direct?
+        let direct = direct?;
+        (direct.value, direct.size)
     };
     Ok((-z / 2.0).exp() * Estimate { value, size })
 }
@@ -401,10 +414,17 @@ fn w_connection(
     }
     let (a, error) = half_plus_difference(mu, kappa);
     let (a_reflected, error_reflected) = half_plus_difference(-mu, kappa);
-    let first = gamma_complex(-2.0 * mu)
-        * reciprocal_gamma_offset(a_reflected, error_reflected)
-        * m(kappa, mu, z)?;
-    let second = gamma_complex(2.0 * mu) * reciprocal_gamma_offset(a, error) * m(kappa, -mu, z)?;
+    let first_m = match m(kappa, mu, z) {
+        Ok(estimate) => estimate,
+        Err(_) => return Ok(None),
+    };
+    let second_m = match m(kappa, -mu, z) {
+        Ok(estimate) => estimate,
+        Err(_) => return Ok(None),
+    };
+    let first =
+        gamma_complex(-2.0 * mu) * reciprocal_gamma_offset(a_reflected, error_reflected) * first_m;
+    let second = gamma_complex(2.0 * mu) * reciprocal_gamma_offset(a, error) * second_m;
     Ok(Some(first + second))
 }
 
@@ -873,7 +893,8 @@ pub fn whittaker_m(kappa: f64, mu: f64, z: f64) -> f64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the Kummer M paths
+/// cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -915,7 +936,8 @@ pub fn whittaker_m_complex(kappa: Complex64, mu: Complex64, z: Complex64) -> Com
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the Kummer M paths
+/// cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -962,7 +984,8 @@ pub fn d_whittaker_m(kappa: f64, mu: f64, z: f64) -> f64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the Kummer M paths
+/// cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1004,7 +1027,8 @@ pub fn d_whittaker_m_complex(kappa: Complex64, mu: Complex64, z: Complex64) -> C
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the Kummer M paths
+/// cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1259,6 +1283,21 @@ pub fn d_whittaker_w_complex_checked(
 mod tests {
     use super::*;
     use crate::error::with_iteration_cap;
+
+    #[test]
+    fn row_186_whittaker_m_and_derivative_report_loss_of_accuracy() {
+        let kappa = Complex64::new(39.588326715425438, 7.4448998032120741);
+        let mu = Complex64::new(-28.393907744701693, 7.9520805277283628);
+        let z = Complex64::new(30.803674494186073, 51.16378673087209);
+
+        // mpmath at 100 and 200 dps agrees to about 4e-102 relative:
+        // M = -9.532030237593182e-46 - 6.336851634045826e-47i,
+        // M' = 2.101700327293761e-46 + 6.824625966330866e-46i.
+
+        let expected = Err(SpecialError::LossOfAccuracy { family: FAMILY });
+        assert_eq!(whittaker_m_complex_checked(kappa, mu, z), expected);
+        assert_eq!(d_whittaker_m_complex_checked(kappa, mu, z), expected);
+    }
 
     #[test]
     fn iteration_caps_report_no_convergence() {
