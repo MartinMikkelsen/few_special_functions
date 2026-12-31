@@ -6,17 +6,20 @@
 //! The Julia code follows DLMF 13.14.2–3, 13.14.33 and 13.19.3, and
 //! I. J. Thompson and A. R. Barnett, J. Comput. Phys. 64, 490 (1986),
 //! <https://doi.org/10.1016/0021-9991(86)90046-X>. The real-argument `W`
-//! (integral representation, terminating series, κ-recurrence and connection
-//! formula; DLMF sections 13.3 and 13.14–13.18) is written for this crate.
+//! (integral representation, terminating series) and the methods that `W` shares
+//! for real and complex arguments (connection formula, integration of Kummer's
+//! equation, κ-recurrence; DLMF sections 13.2, 13.3 and 13.14–13.18) are written
+//! for this crate.
 //!
 //! # Iteration caps and tolerances
 //!
 //! | Method | Stops when | Cap |
 //! |---|---|---|
 //! | Kummer series for `M` | term below `4 ε max(1, \|sum\|)` | 100 000 terms |
-//! | Radial Runge–Kutta propagation (`\|z\| > 10` off the positive axis) | fixed step 0.002 | 10⁷ steps (`\|z\|` up to about 20 000) |
+//! | Radial Runge–Kutta propagation for `M` (`\|z\| > 10` off the positive axis) | fixed step 0.002 | 10⁷ steps (`\|z\|` up to about 20 000) |
+//! | Taylor integration of Kummer's equation for `W` | term below `ε/4` of the sum | 10⁶ steps of 500 terms |
 //! | Quadrature of the integral representation of `W` | absolute error `1e-15` of an O(1) integrand | 20 000 subintervals |
-//! | Recurrence in `κ` for `W` | after `⌈κ − µ − 1/2⌉` steps | 1 000 steps |
+//! | Recurrence in `κ` for `W` | after `⌈κ − µ − 1/2⌉` steps | 1 000 steps, then not used |
 //!
 //! Reaching a cap gives [`SpecialError::NoConvergence`] from the `*_checked`
 //! functions and NaN from the others. The large-`z` asymptotic series are
@@ -27,10 +30,12 @@
 use crate::SpecialError;
 use crate::error::iteration_cap;
 use crate::numerics::{
-    gamma_complex, integrate, integrate_power_singularity, kummer_m, log_gamma_complex,
-    reciprocal_gamma,
+    ErrorGrowth, gamma_complex, integrate, integrate_power_singularity, is_nonpositive_integer,
+    kummer_m_series, log_gamma_complex, reciprocal_gamma, reciprocal_gamma_offset,
+    tricomi_u_with_loss,
 };
 use num_complex::Complex64;
+use std::f64::consts::PI;
 
 const FAMILY: &str = "whittaker";
 /// Terms of the large-`z` asymptotic series tried before another method.
@@ -50,6 +55,10 @@ const NAN: Complex64 = Complex64::new(f64::NAN, f64::NAN);
 
 fn finite(z: Complex64) -> bool {
     z.re.is_finite() && z.im.is_finite()
+}
+
+fn is_integer(z: Complex64) -> bool {
+    z.im == 0.0 && z.re == z.re.round()
 }
 
 /// Whether the complex functions cover these arguments: all finite, `z != 0`,
@@ -89,24 +98,141 @@ fn m_asymptotic(kappa: Complex64, mu: Complex64, z: Complex64) -> Option<Complex
     None
 }
 
-fn m_formula(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
-    let a = mu - kappa + 0.5;
+/// `1/2 + mu - kappa` as the rounded sum and its rounding error.
+///
+/// Next to a nonpositive integer, `1/Γ` of this and the factors of the Kummer
+/// series after the one next to zero are proportional to the distance from that
+/// integer, so there the rounding error is not negligible.
+fn half_plus_difference(mu: Complex64, kappa: Complex64) -> (Complex64, Complex64) {
+    let two_sum = |x: f64, y: f64| {
+        let sum = x + y;
+        let y_part = sum - x;
+        (sum, (x - (sum - y_part)) + (y - y_part))
+    };
+    let (half_plus_mu, error_1) = two_sum(0.5, mu.re);
+    let (re, error_2) = two_sum(half_plus_mu, -kappa.re);
+    let (im, error_im) = two_sum(mu.im, -kappa.im);
+    let error = Complex64::new(error_1 + error_2, error_im);
+    let sum = Complex64::new(re, im);
+    // Renormalized, so that the error is not larger than half an ulp of the sum.
+    let rounded = sum + error;
+    (rounded, error - (rounded - sum))
+}
+
+/// Whether a parameter from [`half_plus_difference`] makes the Kummer series of
+/// `z` a polynomial. For `|z| > 10` this allows for its rounding error: the
+/// methods for other parameters would lose the polynomial there, as it can be
+/// exponentially smaller than their intermediate values.
+fn terminates((parameter, error): (Complex64, Complex64), z: Complex64) -> bool {
+    is_nonpositive_integer(parameter) && (error == Complex64::new(0.0, 0.0) || z.norm() > 10.0)
+}
+
+/// Whether M is `exp(-z/2)` or `exp(z/2)` times `z^(mu+1/2)` and a polynomial.
+fn m_is_polynomial(kappa: Complex64, mu: Complex64, z: Complex64) -> bool {
+    terminates(half_plus_difference(mu, kappa), z)
+        || terminates(half_plus_difference(mu, -kappa), z)
+}
+
+/// A value and the size of the terms that canceled in it, so that its relative
+/// error is about [`loss`](Self::loss) times that of the terms.
+#[derive(Clone, Copy)]
+struct Estimate {
+    value: Complex64,
+    size: f64,
+}
+
+impl Estimate {
+    fn with_loss(value: Complex64, loss: f64) -> Self {
+        Self {
+            value,
+            size: loss * value.norm(),
+        }
+    }
+
+    /// The size relative to the value; infinite if either is not finite.
+    fn loss(&self) -> f64 {
+        let loss = self.size / self.value.norm();
+        if finite(self.value) && loss.is_finite() {
+            loss
+        } else {
+            f64::INFINITY
+        }
+    }
+}
+
+impl std::ops::Add for Estimate {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            value: self.value + other.value,
+            size: self.size + other.size,
+        }
+    }
+}
+
+impl std::ops::Mul<Estimate> for Complex64 {
+    type Output = Estimate;
+    fn mul(self, estimate: Estimate) -> Estimate {
+        Estimate {
+            value: self * estimate.value,
+            size: self.norm() * estimate.size,
+        }
+    }
+}
+
+/// `exp(-z/2) M(a, b, z)` for `a` and `b - a` from [`half_plus_difference`].
+fn scaled_kummer_m(
+    a: (Complex64, Complex64),
+    b_minus_a: (Complex64, Complex64),
+    b: Complex64,
+    z: Complex64,
+) -> Result<Estimate, SpecialError> {
+    // Kummer's transformation (DLMF 13.2.39) gives a series without
+    // cancellation on the negative real axis. A polynomial is summed as it is:
+    // the infinite series of the other form can cancel.
+    let transform = if terminates(a, z) {
+        false
+    } else {
+        terminates(b_minus_a, z) || z.re < 0.0
+    };
+    let ((parameter, error), z) = if transform { (b_minus_a, -z) } else { (a, z) };
+    let error = if is_nonpositive_integer(parameter) && z.norm() > 10.0 {
+        Complex64::new(0.0, 0.0)
+    } else {
+        error
+    };
+    let (value, size) = kummer_m_series(parameter, error, b, z, FAMILY)?;
+    Ok((-z / 2.0).exp() * Estimate { value, size })
+}
+
+fn m_formula(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Estimate, SpecialError> {
+    let a = half_plus_difference(mu, kappa);
+    let b_minus_a = half_plus_difference(mu, -kappa);
+    let power = ((mu + 0.5) * z.ln()).exp();
+    Ok(power * scaled_kummer_m(a, b_minus_a, 2.0 * mu + 1.0, z)?)
+}
+
+fn d_m_formula(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Estimate, SpecialError> {
+    let a = half_plus_difference(mu, kappa);
+    let b_minus_a = half_plus_difference(mu, -kappa);
     let b = 2.0 * mu + 1.0;
-    Ok((-z / 2.0 + (mu + 0.5) * z.ln()).exp() * kummer_m(a, b, z, FAMILY)?)
+    let power = ((mu + 0.5) * z.ln()).exp();
+    let value = scaled_kummer_m(a, b_minus_a, b, z)?;
+    // dM(a, b, z)/dz = (a/b) M(a + 1, b + 1, z)
+    let factor = (a.0 + a.1) / b;
+    let mut sum = (-0.5 + (mu + 0.5) / z) * value;
+    if factor != Complex64::new(0.0, 0.0) {
+        sum = sum + factor * scaled_kummer_m((a.0 + 1.0, a.1), b_minus_a, b + 1.0, z)?;
+    }
+    Ok(power * sum)
 }
 
-fn d_m_formula(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
-    let value = m_formula(kappa, mu, z)?;
-    let a = mu - kappa + 0.5;
-    let shifted = a / (2.0 * mu + 1.0) * m_formula(kappa - 0.5, mu + 0.5, z)?;
-    Ok((-0.5 + (mu + 0.5) / z) * value + shifted / z.sqrt())
-}
-
-fn propagate_whittaker(
+/// M and M' by Runge–Kutta integration of Whittaker's equation outward along
+/// the ray through `z`.
+fn propagate_m(
     kappa: Complex64,
     mu: Complex64,
     z: Complex64,
-    is_m: bool,
 ) -> Result<(Complex64, Complex64), SpecialError> {
     let radius = z.norm();
     let direction = z / radius;
@@ -116,17 +242,8 @@ fn propagate_whittaker(
         return Err(SpecialError::no_convergence(FAMILY, max_steps));
     }
     let initial_z = direction * position;
-    let (mut value, initial_derivative) = if is_m {
-        (
-            m_formula(kappa, mu, initial_z)?,
-            d_m_formula(kappa, mu, initial_z)?,
-        )
-    } else {
-        (
-            w_formula(kappa, mu, initial_z)?,
-            d_w_formula(kappa, mu, initial_z)?,
-        )
-    };
+    let mut value = m_formula(kappa, mu, initial_z)?.value;
+    let initial_derivative = d_m_formula(kappa, mu, initial_z)?.value;
     let mut derivative = direction * initial_derivative;
     let acceleration = |radial_position: f64, amplitude: Complex64| {
         let argument = direction * radial_position;
@@ -156,46 +273,53 @@ fn propagate_whittaker(
 }
 
 fn m_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
-    // At a = 1/2 + mu - kappa a non-positive integer, M(a, b, z) is a
-    // polynomial and the exponentially growing asymptotic form vanishes.
-    let a = mu - kappa + 0.5;
-    let terminating = a.im == 0.0 && a.re <= 0.0 && a.re == a.re.round();
-    if !terminating
-        && z.re > 0.0
-        && z.norm() > 300.0
-        && let Some(value) = m_asymptotic(kappa, mu, z)
-    {
-        return Ok(value);
+    // A polynomial can lack the exponentially growing part, for which the
+    // asymptotic form and the propagation are meant.
+    if !m_is_polynomial(kappa, mu, z) {
+        if z.re > 0.0
+            && z.norm() > 300.0
+            && let Some(value) = m_asymptotic(kappa, mu, z)
+        {
+            return Ok(value);
+        }
+        if z.norm() > 10.0 && z.re <= z.norm() / 4.0 {
+            return Ok(propagate_m(kappa, mu, z)?.0);
+        }
     }
-    if z.norm() > 10.0 && z.re <= z.norm() / 4.0 {
-        return Ok(propagate_whittaker(kappa, mu, z, true)?.0);
-    }
-    m_formula(kappa, mu, z)
+    Ok(m_formula(kappa, mu, z)?.value)
 }
 
-fn w_connection(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
-    Ok(
-        gamma_complex(-2.0 * mu) * reciprocal_gamma(0.5 - mu - kappa) * m_core(kappa, mu, z)?
-            + gamma_complex(2.0 * mu) * reciprocal_gamma(0.5 + mu - kappa) * m_core(kappa, -mu, z)?,
-    )
-}
+/// Loss up to which the result of the first method, [`w_connection`], is used.
+const SMALL_LOSS: f64 = 16.0;
 
-fn w_removable_limit(
+type MFormula = fn(Complex64, Complex64, Complex64) -> Result<Estimate, SpecialError>;
+
+/// W from its expression in M (DLMF 13.14.33), or W' if `m` gives M'. `None` at
+/// integer `2 mu`, where the terms have Gamma-function poles.
+///
+/// Both terms grow like `exp(z/2)` while W decays for `Re z > 0`, so they cancel
+/// at large `z`, as they do next to the poles.
+fn w_connection(
     kappa: Complex64,
     mu: Complex64,
     z: Complex64,
-) -> Result<Complex64, SpecialError> {
-    let symmetric = |step: f64| -> Result<Complex64, SpecialError> {
-        let h = Complex64::new(step, 0.0);
-        Ok(0.5 * (w_connection(kappa, mu + h, z)? + w_connection(kappa, mu - h, z)?))
-    };
-    let s1 = symmetric(0.01)?;
-    let s2 = symmetric(0.005)?;
-    let s3 = symmetric(0.0025)?;
-    let r1 = (4.0 * s2 - s1) / 3.0;
-    let r2 = (4.0 * s3 - s2) / 3.0;
-    Ok((16.0 * r2 - r1) / 15.0)
+    m: MFormula,
+) -> Result<Option<Estimate>, SpecialError> {
+    if is_integer(2.0 * mu) {
+        return Ok(None);
+    }
+    let (a, error) = half_plus_difference(mu, kappa);
+    let (a_reflected, error_reflected) = half_plus_difference(-mu, kappa);
+    let first = gamma_complex(-2.0 * mu)
+        * reciprocal_gamma_offset(a_reflected, error_reflected)
+        * m(kappa, mu, z)?;
+    let second = gamma_complex(2.0 * mu) * reciprocal_gamma_offset(a, error) * m(kappa, -mu, z)?;
+    Ok(Some(first + second))
 }
+
+/// Largest `|z|` at which [`w_connection`] is tried first; above it the
+/// exponential growth of the M terms usually makes them cancel.
+const CONNECTION_MAX_Z: f64 = 10.0;
 
 fn w_asymptotic(kappa: Complex64, mu: Complex64, z: Complex64) -> Option<(Complex64, Complex64)> {
     let mut term = Complex64::new(1.0, 0.0);
@@ -222,57 +346,234 @@ fn w_asymptotic(kappa: Complex64, mu: Complex64, z: Complex64) -> Option<(Comple
     None
 }
 
-fn w_formula(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
-    if kappa == Complex64::new(0.0, 0.0)
-        && (mu == Complex64::new(0.5, 0.0) || mu == Complex64::new(-0.5, 0.0))
-    {
-        return Ok((-z / 2.0).exp());
-    }
-    if kappa == Complex64::new(1.0, 0.0)
-        && (mu == Complex64::new(0.5, 0.0) || mu == Complex64::new(-0.5, 0.0))
-    {
-        return Ok(z * (-z / 2.0).exp());
-    }
-    if z.re > 0.0
-        && let Some((value, _)) = w_asymptotic(kappa, mu, z)
-    {
-        return Ok(value);
-    }
-    if mu.im == 0.0 && 2.0 * mu.re == (2.0 * mu.re).round() {
-        w_removable_limit(kappa, mu, z)
+/// W and W' for `U = U(1/2+mu-kappa, 1+2mu, z)` and `z U'`, from
+/// `W = exp(-z/2) z^(mu+1/2) U` (DLMF 13.14.3).
+fn w_from_u(
+    mu: Complex64,
+    z: Complex64,
+    u: Estimate,
+    scaled_derivative: Estimate,
+) -> [Estimate; 2] {
+    let scale = (-z / 2.0 + (mu + 0.5) * z.ln()).exp();
+    [
+        scale * u,
+        scale * (-0.5 + (mu + 0.5) / z) * u + scale / z * scaled_derivative,
+    ]
+}
+
+/// The relative change of U, in units of `ε`, that the rounding error of `a` can
+/// cause next to a nonpositive integer `a`, where the factor `1/Γ(a)` of the
+/// term that dominates as `z → 0` is proportional to the distance from it.
+fn offset_loss((a, error): (Complex64, Complex64)) -> f64 {
+    if a.re < 0.5 && error != Complex64::new(0.0, 0.0) {
+        error.norm() / (f64::EPSILON * (a + error - a.re.round()).norm())
     } else {
-        w_connection(kappa, mu, z)
+        0.0
     }
 }
 
-fn d_w_formula(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
-    if kappa == Complex64::new(0.0, 0.0)
-        && (mu == Complex64::new(0.5, 0.0) || mu == Complex64::new(-0.5, 0.0))
-    {
-        return Ok(-0.5 * (-z / 2.0).exp());
+/// W and W' from Tricomi's U by integration of Kummer's equation, for
+/// `Re mu >= 0`. This is regular at integer `2 mu` and does not cancel at large
+/// `z`.
+fn w_from_integration(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+) -> Result<[Estimate; 2], SpecialError> {
+    let a = half_plus_difference(mu, kappa);
+    let (u, derivative, loss) = tricomi_u_with_loss(a.0, 2.0 * mu + 1.0, z, FAMILY)?;
+    let loss = loss + offset_loss(a);
+    Ok(w_from_u(
+        mu,
+        z,
+        Estimate::with_loss(u, loss),
+        Estimate::with_loss(derivative, loss),
+    ))
+}
+
+/// W and W' for `Re a <= 0`, `a = 1/2 + mu - kappa`, from two values of U with
+/// `Re a` in `(0, 2]` by the recurrence
+/// `U(a-1) = (2a - b + z) U(a) - a (a-b+1) U(a+1)` (DLMF 13.3.7). `None` for more
+/// than [`MAX_RECURRENCE_STEPS`] steps.
+///
+/// U is the minimal solution as `a → +∞`, but at small `z` and large `mu` it is
+/// not the dominant one for decreasing `a`, so the growth of errors is measured.
+fn w_from_recurrence(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+) -> Result<Option<[Estimate; 2]>, SpecialError> {
+    let a = half_plus_difference(mu, kappa);
+    let b = 2.0 * mu + 1.0;
+    let steps = (-a.0.re).floor() + 1.0;
+    if steps > MAX_RECURRENCE_STEPS as f64 {
+        return Ok(None);
     }
-    if kappa == Complex64::new(1.0, 0.0)
-        && (mu == Complex64::new(0.5, 0.0) || mu == Complex64::new(-0.5, 0.0))
-    {
-        return Ok((1.0 - z / 2.0) * (-z / 2.0).exp());
+    let mut k = a.0 + steps;
+    let (mut previous, _, previous_loss) = tricomi_u_with_loss(k + 1.0, b, z, FAMILY)?;
+    let (mut current, _, current_loss) = tricomi_u_with_loss(k, b, z, FAMILY)?;
+    let mut growth = ErrorGrowth::new();
+    // For the error growth, U(k+1) and U(k) are scaled to comparable size.
+    let scale_at = |k: Complex64| (k * (k - b + 1.0)).norm().max(1.0).sqrt();
+    let mut scale = scale_at(k);
+    for _ in 0..steps as usize {
+        let step =
+            |(u, v): (Complex64, Complex64)| (v, (2.0 * k - b + z) * v - k * (k - b + 1.0) * u);
+        let across = ErrorGrowth::across((previous * scale, current));
+        let across = step((across.0 / scale, across.1));
+        (previous, current) = step((previous, current));
+        k -= 1.0;
+        scale = scale_at(k);
+        growth.record((previous * scale, current), (across.0 * scale, across.1));
     }
-    if z.re > 0.0
-        && let Some((_, derivative)) = w_asymptotic(kappa, mu, z)
-    {
-        return Ok(derivative);
+    let size = current.norm().max(previous.norm() * scale);
+    let loss =
+        previous_loss.max(current_loss) * growth.loss() * size / current.norm() + offset_loss(a);
+    // z dU/dz = a (a-b+1) U(a+1) - a U(a) (DLMF section 13.3)
+    let derivative = a.0 * ((a.0 - b + 1.0) * previous - current);
+    Ok(Some(w_from_u(
+        mu,
+        z,
+        Estimate::with_loss(current, loss),
+        Estimate::with_loss(derivative, loss),
+    )))
+}
+
+/// `U(a, b, z)` for `b` next to an integer and `a` from
+/// [`half_plus_difference`]; `None` if `b` is not close enough to the integer.
+///
+/// The connection formula (DLMF 13.2.42) has canceling poles at integer `b`, but
+/// U is entire in `b`. It is evaluated at points on a circle around the integer,
+/// from which Cauchy's formula gives U at `b`. With `a` held fixed, the term that
+/// dominates as `z → 0` keeps its factor `1/Γ(a)` on the whole circle, so U is
+/// accurate also where this factor is small, next to a nonpositive integer `a`.
+fn u_on_circle(
+    (a, error): (Complex64, Complex64),
+    b: Complex64,
+    z: Complex64,
+) -> Result<Option<Estimate>, SpecialError> {
+    /// Points on the circle; the error of the rule is about
+    /// `(|b - center| / radius)^POINTS`.
+    const POINTS: usize = 32;
+    // `z^(1-b)` changes by a factor of at most e² from the center to the circle.
+    let radius = (2.0 / z.norm().ln().abs()).min(0.5);
+    let center = Complex64::from(b.re.round());
+    if (b - center).norm() > 0.3 * radius {
+        return Ok(None);
     }
-    let value = w_formula(kappa, mu, z)?;
-    let a = mu - kappa + 0.5;
-    let shifted = -a * w_formula(kappa - 0.5, mu + 0.5, z)?;
-    Ok((-0.5 + (mu + 0.5) / z) * value + shifted / z.sqrt())
+    // e^(-z) M(p, q, z) = M(q - p, q, -z) (DLMF 13.2.39)
+    let kummer = |p: Complex64, q: Complex64, q_minus_p: Complex64| {
+        let (factor, (value, size)) = if z.re < 0.0 {
+            (z.exp(), kummer_m_series(q_minus_p, -error, q, -z, FAMILY)?)
+        } else {
+            (1.0.into(), kummer_m_series(p, error, q, z, FAMILY)?)
+        };
+        Ok::<_, SpecialError>(factor * Estimate { value, size })
+    };
+    let reciprocal_gamma_a = reciprocal_gamma_offset(a, error);
+    let mut sum = Estimate::with_loss(Complex64::new(0.0, 0.0), 0.0);
+    for index in 0..POINTS {
+        let angle = (index as f64 + 0.5) * 2.0 * PI / POINTS as f64;
+        let offset = Complex64::from_polar(radius, angle);
+        let point = center + offset;
+        let reflected = a - point + 1.0;
+        let weight = offset / (point - b) / POINTS as f64;
+        let first = weight * gamma_complex(1.0 - point) * reciprocal_gamma(reflected);
+        let second = weight * gamma_complex(point - 1.0) * reciprocal_gamma_a * z.powc(1.0 - point);
+        sum = sum
+            + first * kummer(a, point, point - a)?
+            + second * kummer(reflected, 2.0 - point, 1.0 - a)?;
+    }
+    Ok(Some(sum))
+}
+
+/// W, or W' if `derivative`, from [`u_on_circle`], under the same condition.
+fn w_on_circle(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+    derivative: bool,
+) -> Result<Option<Estimate>, SpecialError> {
+    let (a, error) = half_plus_difference(mu, kappa);
+    let b = 2.0 * mu + 1.0;
+    let Some(u) = u_on_circle((a, error), b, z)? else {
+        return Ok(None);
+    };
+    let zero = Estimate::with_loss(Complex64::new(0.0, 0.0), 0.0);
+    if !derivative {
+        return Ok(Some(w_from_u(mu, z, u, zero)[0]));
+    }
+    // U'(a, b, z) = -a U(a + 1, b + 1, z)
+    let shifted = u_on_circle((a + 1.0, error), b + 1.0, z)?;
+    Ok(shifted.map(|shifted| w_from_u(mu, z, u, -z * (a + error) * shifted)[1]))
+}
+
+/// W, or W' if `derivative`.
+///
+/// No single method is accurate for all parameters. Each reports its loss, and
+/// if that of the usual ones is not small, the result with the least loss is
+/// used.
+fn w_value(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+    derivative: bool,
+) -> Result<Complex64, SpecialError> {
+    /// Loss up to which the integration of Kummer's equation is used without
+    /// trying other methods.
+    const ACCEPTED_LOSS: f64 = 100.0;
+    /// The error of the methods that use M per unit of loss, relative to that
+    /// of the others: their Gamma functions and powers of `z` add to it.
+    const M_WEIGHT: f64 = 30.0;
+
+    // W is even in mu.
+    let mu = if mu.re < 0.0 { -mu } else { mu };
+    let part = usize::from(derivative);
+    if let Some((value, slope)) = w_asymptotic(kappa, mu, z) {
+        return Ok([value, slope][part]);
+    }
+    let m: MFormula = if derivative { d_m_formula } else { m_formula };
+    let mut connection = None;
+    if z.norm() <= CONNECTION_MAX_Z {
+        connection = w_connection(kappa, mu, z, m)?;
+        if let Some(estimate) = connection
+            && estimate.loss() <= SMALL_LOSS
+        {
+            return Ok(estimate.value);
+        }
+    }
+    let integrated = w_from_integration(kappa, mu, z)?[part];
+    if integrated.loss() <= ACCEPTED_LOSS {
+        return Ok(integrated.value);
+    }
+    let mut best = (integrated.loss(), integrated.value);
+    let mut consider = |estimate: Option<Estimate>, weight: f64| {
+        if let Some(estimate) = estimate
+            && weight * estimate.loss() < best.0
+        {
+            best = (weight * estimate.loss(), estimate.value);
+        }
+    };
+    if half_plus_difference(mu, kappa).0.re <= 0.0 {
+        consider(
+            w_from_recurrence(kappa, mu, z)?.map(|estimates| estimates[part]),
+            1.0,
+        );
+    }
+    if z.norm() > CONNECTION_MAX_Z {
+        connection = w_connection(kappa, mu, z, m)?;
+    }
+    consider(connection, M_WEIGHT);
+    consider(w_on_circle(kappa, mu, z, derivative)?, M_WEIGHT);
+    Ok(best.1)
 }
 
 fn w_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
-    if z.norm() > 10.0 && z.re <= 0.0 {
-        Ok(propagate_whittaker(kappa, mu, z, false)?.0)
-    } else {
-        w_formula(kappa, mu, z)
-    }
+    w_value(kappa, mu, z, false)
+}
+
+fn d_w_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
+    w_value(kappa, mu, z, true)
 }
 
 /// `exp(-z/2) z^kappa`, the large-`z` behavior of W, in logarithmic form.
@@ -362,33 +663,6 @@ fn w_real_integral(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
     Ok((w_log_prefactor(kappa, z) + integral.abs().ln()).exp() * integral.signum())
 }
 
-/// W from its expression in M (DLMF 13.14.33), accepted only when its two
-/// terms cancel by less than a factor of 16.
-///
-/// The terms have Gamma-function poles at integer `2 mu`, and both grow like
-/// `exp(z/2)` while W decays, so the check rejects those cases and large `z`.
-fn w_real_connection(kappa: f64, mu: f64, z: f64) -> Result<Option<f64>, SpecialError> {
-    let (kappa_c, mu_c, z_c) = (
-        Complex64::from(kappa),
-        Complex64::from(mu),
-        Complex64::from(z),
-    );
-    let first = (gamma_complex(-2.0 * mu_c)
-        * reciprocal_gamma(0.5 - mu_c - kappa_c)
-        * m_core(kappa_c, mu_c, z_c)?)
-    .re;
-    let second = (gamma_complex(2.0 * mu_c)
-        * reciprocal_gamma(0.5 + mu_c - kappa_c)
-        * m_core(kappa_c, -mu_c, z_c)?)
-    .re;
-    let value = first + second;
-    Ok((value.is_finite() && first.abs() + second.abs() <= 16.0 * value.abs()).then_some(value))
-}
-
-/// Largest `z` at which [`w_real_value`] tries [`w_real_connection`]; above it
-/// the exponential growth of the M terms makes the cancellation check fail.
-const CONNECTION_MAX_Z: f64 = 10.0;
-
 /// W for real parameters, `mu >= 0` and `z > 0`.
 fn w_real_value(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
     if let Some(order) = terminating_order(kappa, mu) {
@@ -397,34 +671,17 @@ fn w_real_value(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialError> {
     if let Some((value, _)) = w_asymptotic(kappa.into(), mu.into(), z.into()) {
         return Ok(value.re);
     }
-    if 2.0 * mu != (2.0 * mu).round()
-        && z <= CONNECTION_MAX_Z
-        && let Some(value) = w_real_connection(kappa, mu, z)?
+    if z <= CONNECTION_MAX_Z
+        && let Some(value) = w_connection(kappa.into(), mu.into(), z.into(), m_formula)?
+        && value.loss() <= SMALL_LOSS
     {
-        return Ok(value);
+        return Ok(value.value.re);
     }
     let a = 0.5 + mu - kappa;
     if a > 0.0 {
         return w_real_integral(kappa, mu, z);
     }
-    // a < 0: start where a lies in (0, 2] and recur upward in kappa with
-    // W_{k+1} = (z - 2k) W_k - ((k - 1/2)² - mu²) W_{k-1} (DLMF 13.3.7 for
-    // U(a, 1 + 2mu, z) at fixed mu). W is the minimal solution as a → +∞,
-    // so decreasing a, which is increasing kappa, is the stable direction.
-    let max_steps = iteration_cap(MAX_RECURRENCE_STEPS);
-    if (-a).ceil() > max_steps as f64 {
-        return Err(SpecialError::no_convergence(FAMILY, max_steps));
-    }
-    let steps = (-a).ceil() as usize;
-    let mut k = kappa - steps as f64;
-    let mut previous = w_real_integral(k - 1.0, mu, z)?;
-    let mut current = w_real_integral(k, mu, z)?;
-    for _ in 0..steps {
-        let next = (z - 2.0 * k) * current - ((k - 0.5) * (k - 0.5) - mu * mu) * previous;
-        (previous, current) = (current, next);
-        k += 1.0;
-    }
-    Ok(current)
+    Ok(w_value(kappa.into(), mu.into(), z.into(), false)?.re)
 }
 
 /// W and W' for real parameters and `z > 0`.
@@ -625,8 +882,11 @@ pub fn d_whittaker_m_complex_checked(
     if !in_complex_domain(kappa, mu, z, true) {
         return Ok(NAN);
     }
-    if z.norm() > 10.0 && z.re <= z.norm() / 4.0 {
-        return Ok(propagate_whittaker(kappa, mu, z, true)?.1);
+    if z.norm() > 10.0 && z.re <= z.norm() / 4.0 && !m_is_polynomial(kappa, mu, z) {
+        return Ok(propagate_m(kappa, mu, z)?.1);
+    }
+    if m_is_polynomial(kappa, mu, z) || z.re <= 0.0 || z.norm() <= 300.0 {
+        return Ok(d_m_formula(kappa, mu, z)?.value);
     }
     let value = m_core(kappa, mu, z)?;
     let a = mu - kappa + 0.5;
@@ -641,7 +901,8 @@ pub fn d_whittaker_m_complex_checked(
 /// Otherwise it comes from the large-`z` asymptotic series where that
 /// converges; for `z <= 10`, from its expression in M when that does not
 /// cancel; and otherwise from its integral representation when
-/// `1/2 + |mu| - kappa > 0` and from the recurrence in `kappa` below that.
+/// `1/2 + |mu| - kappa > 0`. Below that it uses the same methods as
+/// [`whittaker_w_complex`].
 ///
 /// # Accuracy
 ///
@@ -688,6 +949,26 @@ pub fn whittaker_w_checked(kappa: f64, mu: f64, z: f64) -> Result<f64, SpecialEr
 }
 
 /// Whittaker W on the principal complex branch.
+///
+/// W comes from the large-`z` asymptotic series, its expression in M, or the
+/// integration of Kummer's equation. Where these lose digits, a recurrence in
+/// `kappa` and, next to integer `2 mu`, an average over a circle in `mu` are
+/// tried as well, and the result with the smallest estimated error is used.
+///
+/// # Accuracy
+///
+/// Measured against mpmath at random points with `|z|` uniform up to 60:
+///
+/// - for real `kappa` and `mu` with `|kappa| ≤ 5` and `|mu| ≤ 5`, and for complex
+///   ones with `|Re kappa| ≤ 6`, `|Re mu| ≤ 3` and imaginary parts up to 2 and 1,
+///   relative error below 2e-12;
+/// - for `|Re kappa| ≤ 10`, `|Re mu| ≤ 10` and imaginary parts up to 5, 0.6% of
+///   the errors are above 1e-11;
+/// - for `|Re kappa| ≤ 40`, `|Re mu| ≤ 30` and imaginary parts up to 10, 8% of
+///   the errors are above 1e-11, 4% above 1e-8 and 1% above 0.1.
+///
+/// In the last two ranges these fractions are not bounds: single values can be
+/// much less accurate, and in the last one completely wrong, also for `|z| < 10`.
 ///
 /// Returns NaN unless the arguments are finite and `z != 0`.
 ///
@@ -821,11 +1102,7 @@ pub fn d_whittaker_w_complex_checked(
     if !in_complex_domain(kappa, mu, z, false) {
         return Ok(NAN);
     }
-    if z.norm() > 10.0 && z.re <= 0.0 {
-        Ok(propagate_whittaker(kappa, mu, z, false)?.1)
-    } else {
-        d_w_formula(kappa, mu, z)
-    }
+    d_w_core(kappa, mu, z)
 }
 
 #[cfg(test)]
