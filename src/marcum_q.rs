@@ -265,7 +265,8 @@ fn quadrature_integrand(theta: f64, m: f64, x: f64, y: f64, xi: f64) -> f64 {
 }
 
 fn f1_f2(x: f64, m: f64) -> (f64, f64) {
-    let sq = (4.0 * x + 2.0 * m).sqrt();
+    // √(4x + 2m), written so that it does not overflow while x is finite.
+    let sq = 2.0 * (x + 0.5 * m).sqrt();
     (x + m - sq, x + m + sq)
 }
 
@@ -789,6 +790,18 @@ mod tests {
     }
 
     #[test]
+    fn marcum_q_where_four_x_overflows() {
+        // 4·a²/2 overflows from a ≈ 9.48e153, a²/2 from a ≈ 1.34e154.
+        for mu in [0.5, 2.0, 50.0, 134.0, 136.0, 1000.0] {
+            for a in [9.4e153, 9.5e153, 1e154, 1.3e154, 1.4e154] {
+                for b in [1e-160, 1e-155, 1e-153, 1e-150, 1.0, 1e100] {
+                    assert_eq!(marcum_q_checked(mu, a, b), Ok(1.0), "{mu}, {a}, {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn iteration_caps_report_no_convergence() {
         use crate::error::with_iteration_cap;
         let expected = Some(SpecialError::no_convergence(FAMILY, 1));
@@ -799,6 +812,9 @@ mod tests {
                 assert_eq!(marcum_q_checked(2.0, a, b).err(), expected, "a = {a}");
                 assert!(marcum_q(2.0, a, b).is_nan(), "a = {a}");
             }
+            // Just above the range of the recurrence: the quadrature.
+            assert_eq!(marcum_q_checked(300.0, 200.0, 203.0).err(), expected);
+            assert!(marcum_q(300.0, 200.0, 203.0).is_nan());
             assert_eq!(dq_db_order_one_checked(1.0, 2.0).err(), expected);
             assert!(dq_db_order_one(1.0, 2.0).is_nan());
         });
