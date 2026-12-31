@@ -137,9 +137,15 @@ def fermi_dirac_tables() -> None:
     js = [-0.5, -0.4, 0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.3, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.3, 10.0]
     xs = [-50.0, -20.0, -5.0, -2.0, -1.0, -0.999, -0.5, 0.0, 0.001, 0.5, 1.0, 2.0, 5.0, 10.0,
           20.0, 50.0, 100.0, 1000.0, 10000.0]
+    boundaries = [-1.0, 1.0, 3.0, 7.0, 15.0, 31.0]
+    half_integer_xs = sorted(set(xs).union(
+        x for b in boundaries for x in (math.nextafter(b, -math.inf), b,
+                                        math.nextafter(b, math.inf))
+    ))
     rows = []
     for j in js:
-        for x in xs:
+        test_xs = half_integer_xs if j in (-0.5, 0.5, 1.5) else xs
+        for x in test_xs:
             jj, xx = mpf(j), mpf(x)
             closed = -mpmath.gamma(jj + 1) * mpmath.polylog(jj + 1, -mpmath.exp(xx))
             quad = fermi_dirac_quad(jj, xx)

@@ -12,6 +12,8 @@
 //! halvings. Reaching a cap gives [`SpecialError::NoConvergence`] from the
 //! `*_checked` functions and NaN from the others.
 
+mod half_integer;
+
 use crate::SpecialError;
 use crate::error::iteration_cap;
 use std::f64::consts::FRAC_PI_2;
@@ -151,9 +153,10 @@ fn double_exponential(f: impl Fn(f64) -> f64) -> Result<f64, SpecialError> {
 /// semiconductors; the index `j` is typically a half-integer related to the
 /// dimensionality of the band structure.
 ///
-/// Uses the exact formula ln(1 + eˣ) for j = 0. Every other j uses the
-/// alternating series in eˣ for x ≤ −1 and double-exponential quadrature of
-/// the defining integral otherwise.
+/// Uses the exact formula ln(1 + eˣ) for j = 0 and Chebyshev polynomials
+/// for j = −1/2, 1/2, or 3/2 on −1 < x ≤ 31. Other inputs use the
+/// alternating series in eˣ for x ≤ −1 and double-exponential quadrature
+/// of the defining integral otherwise.
 ///
 /// # Accuracy
 ///
@@ -200,6 +203,8 @@ pub fn fermi_dirac_integral_checked(j: f64, x: f64) -> Result<f64, SpecialError>
     }
     if j == 0.0 {
         Ok(softplus(x))
+    } else if let Some(value) = half_integer::evaluate(j, x) {
+        Ok(value)
     } else {
         general_order(j, x)
     }
@@ -259,12 +264,12 @@ mod tests {
             // x = -2 takes the series, x = 0 and x = 3 the quadrature.
             for x in [-2.0, 0.0, 3.0] {
                 assert_eq!(
-                    fermi_dirac_integral_checked(0.5, x).err(),
+                    fermi_dirac_integral_checked(0.75, x).err(),
                     expected,
                     "x = {x}"
                 );
-                assert!(fermi_dirac_integral(0.5, x).is_nan(), "x = {x}");
-                assert!(fermi_dirac_integral_norm(0.5, x).is_nan(), "x = {x}");
+                assert!(fermi_dirac_integral(0.75, x).is_nan(), "x = {x}");
+                assert!(fermi_dirac_integral_norm(0.75, x).is_nan(), "x = {x}");
             }
         });
     }
