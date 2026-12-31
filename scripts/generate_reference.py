@@ -625,11 +625,20 @@ def whittaker_tables() -> None:
 
 
 def whittaker_near_terminating_table() -> None:
-    """W next to kappa = mu + 1/2 + N, where it changes from one power of z to another at small z."""
+    """W at and next to kappa = mu + 1/2 + N, where it changes from one power of z to another at small z
+    and oscillates at larger z."""
     points = [(7.0000000000000995, 3.5, 0.02), (7.000000000000001, 3.5, 0.02), (5.5000000000001, 3.0, 0.05),
               (8.5000000000001, 4.0, 0.01), (8.330380134562994, 7.830380137880858, 0.09515405269521031)]
     points += [(mu + 0.5 + order + d, mu, z) for mu in (0.0, 0.5, 2.0, 3.5, 2.7, 2.5000001) for order in (0, 1, 3)
                for d in (1e-13, -1e-8, 1e-4) for z in (0.01, 0.3, 4.0)]
+    # Larger orders at moderate z, where W oscillates.
+    points += [(24.93465402737456, 2.43465402737453, 6.595365051341462),
+               (28.314143082420873, 0.8141430824208618, 29.08994554388662),
+               (35.19862897602021, 7.698628976020285, 18.033126045087986)]
+    points += [(mu + 0.5 + order + d, mu, z) for mu in (0.8, 2.5, 7.7) for order in (9, 16, 30)
+               for d in (1e-13, -1e-9) for z in (6.0, 18.0, 45.0)]
+    # Terminating series whose terms cancel.
+    points += [(mu + 0.5 + order, mu, z) for mu in (0.0, 2.5, 8.0) for order in (16, 30) for z in (6.0, 18.0, 45.0)]
     rows = []
     for kappa, mu, z in points:
         k, m, zz = mpf(kappa), mpf(mu), mpf(z)
@@ -640,7 +649,7 @@ def whittaker_near_terminating_table() -> None:
         agree(wm * dw - dm * w, -mpmath.gamma(1 + 2 * m) * mpmath.rgamma(mpf(1) / 2 + m - k),
               f"Wronskian M,W({kappa}, {mu}, {z})", rel=mpf(10) ** -20, absolute=mpf(10) ** -30 * abs(wm * dw))
         rows.append([fmt_float(kappa), fmt_float(mu), fmt_float(z), fmt(w), fmt(dw)])
-    write("whittaker_near_terminating", "W_{kappa,mu}(z) and its z-derivative next to kappa = mu + 1/2 + N",
+    write("whittaker_near_terminating", "W_{kappa,mu}(z) and its z-derivative at and next to kappa = mu + 1/2 + N",
           ["kappa", "mu", "z", "w", "dw"], rows)
 
 

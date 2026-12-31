@@ -374,11 +374,18 @@ pub(crate) fn is_nonpositive_integer(z: Complex64) -> bool {
     z.im == 0.0 && z.re <= 0.0 && z.re == z.re.round()
 }
 
+/// Whether a finite sum whose largest term is `peak` loses more than about one
+/// digit.
+pub(crate) fn cancels(peak: f64, sum: f64) -> bool {
+    peak > 16.0 * sum
+}
+
 /// `U(a, b, z)` and `z dU/dz` from the expansion in `1/z` (DLMF 13.7.3), or
 /// `None` unless its terms decrease steadily to below `ε/16` of the sum.
 ///
-/// The expansion is a finite sum, exact for every `z`, when `a` or
-/// `a − b + 1` is a nonpositive integer.
+/// When `a` or `a − b + 1` is a nonpositive integer, the expansion is a finite
+/// sum and holds for every `z`, whether or not its terms decrease. It gives
+/// `None` where they cancel, by the test of [`cancels`].
 fn tricomi_u_asymptotic(
     a: Complex64,
     b: Complex64,
@@ -389,6 +396,8 @@ fn tricomi_u_asymptotic(
     let mut term = Complex64::new(1.0, 0.0);
     let mut sum = term;
     let mut derivative_sum = Complex64::new(0.0, 0.0);
+    let mut peak = 1.0_f64;
+    let mut derivative_peak = a.norm();
     for n in 1..=MAX_TRICOMI_ASYMPTOTIC_TERMS {
         let previous = (n - 1) as f64;
         let next = -term * (a + previous) * (a_conjugate + previous) / (n as f64 * z);
@@ -398,14 +407,22 @@ fn tricomi_u_asymptotic(
         sum += next;
         derivative_sum -= n as f64 * next;
         term = next;
+        peak = peak.max(term.norm());
+        derivative_peak = derivative_peak.max((n as f64 + a).norm() * term.norm());
         let converged = if terminating {
             term == Complex64::new(0.0, 0.0)
         } else {
             term.norm() <= f64::EPSILON * sum.norm() / 16.0
         };
         if converged {
+            let derivative = derivative_sum - a * sum;
+            if terminating
+                && (cancels(peak, sum.norm()) || cancels(derivative_peak, derivative.norm()))
+            {
+                return None;
+            }
             let power = z.powc(-a);
-            return Some((power * sum, power * (derivative_sum - a * sum)));
+            return Some((power * sum, power * derivative));
         }
     }
     None
