@@ -147,7 +147,8 @@ function, its error on the same points is shown for comparison.
 | `parabolic_cylinder::w`, `dw` | a ∈ [−3, 3], x ∈ [−4, 4] | 4.6e-11 | — |
 | `parabolic_cylinder_d`, `d_parabolic_cylinder_d` | ν ∈ [−3.5, 5], x ∈ [−5, 10] | 7.6e-15 | 1.0e-10 |
 | `whittaker_m`, `d_whittaker_m` | κ ∈ [−5, 5], μ ∈ [−1.3, 3.5], z ∈ [0.01, 1000] | 2.9e-13 | — |
-| `whittaker_w`, `d_whittaker_w` | same | 3.7e-13 | — |
+| `whittaker_w`, `d_whittaker_w` | same | 1.4e-13 | — |
+| `whittaker_w`, `d_whittaker_w`, `whittaker_w_complex`, `d_whittaker_w_complex` | 167 points next to κ = μ + 1/2 + N, N ≤ 4, z ∈ [0.01, 4] | 2.9e-14 | — |
 | `whittaker_w_complex`, `d_whittaker_w_complex` | 121 points with \|κ\| ≤ 5, \|μ\| ≤ 2.3, \|z\| ≤ 200 | 1.7e-14 | — |
 | `whittaker_m_complex`, `d_whittaker_m_complex` | same | 3.3e-11 | — |
 | `whittaker_w_complex`, `d_whittaker_w_complex` | 30 points with \|κ\| ≤ 35, \|μ\| ≤ 21, \|z\| ≤ 20 | 3.4e-12 | — |

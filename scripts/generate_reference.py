@@ -624,6 +624,26 @@ def whittaker_tables() -> None:
           ["kappa", "mu", "z", "m", "dm", "w", "dw"], rows)
 
 
+def whittaker_near_terminating_table() -> None:
+    """W next to kappa = mu + 1/2 + N, where it changes from one power of z to another at small z."""
+    points = [(7.0000000000000995, 3.5, 0.02), (7.000000000000001, 3.5, 0.02), (5.5000000000001, 3.0, 0.05),
+              (8.5000000000001, 4.0, 0.01), (8.330380134562994, 7.830380137880858, 0.09515405269521031)]
+    points += [(mu + 0.5 + order + d, mu, z) for mu in (0.0, 0.5, 2.0, 3.5, 2.7, 2.5000001) for order in (0, 1, 3)
+               for d in (1e-13, -1e-8, 1e-4) for z in (0.01, 0.3, 4.0)]
+    rows = []
+    for kappa, mu, z in points:
+        k, m, zz = mpf(kappa), mpf(mu), mpf(z)
+        w = mpmath.whitw(k, m, zz)
+        dw = (mpf(1) / 2 - k / zz) * w - mpmath.whitw(k + 1, m, zz) / zz  # DLMF section 13.15
+        wm = mpmath.whitm(k, m, zz)
+        dm = (mpf(1) / 2 - k / zz) * wm + (mpf(1) / 2 + m + k) * mpmath.whitm(k + 1, m, zz) / zz
+        agree(wm * dw - dm * w, -mpmath.gamma(1 + 2 * m) * mpmath.rgamma(mpf(1) / 2 + m - k),
+              f"Wronskian M,W({kappa}, {mu}, {z})", rel=mpf(10) ** -20, absolute=mpf(10) ** -30 * abs(wm * dw))
+        rows.append([fmt_float(kappa), fmt_float(mu), fmt_float(z), fmt(w), fmt(dw)])
+    write("whittaker_near_terminating", "W_{kappa,mu}(z) and its z-derivative next to kappa = mu + 1/2 + N",
+          ["kappa", "mu", "z", "w", "dw"], rows)
+
+
 def whittaker_complex_tables() -> None:
     rows = []
     cases = [((0.5, 0.2), (0.75, -0.1), (1.0, 2.0)), ((-1.0, 0.0), (1.5, 0.0), (2.0, -1.0)),
@@ -1190,6 +1210,7 @@ TABLES = {
     "parabolic_cylinder": parabolic_cylinder_tables,
     "whittaker": whittaker_tables,
     "whittaker_complex": whittaker_complex_tables,
+    "whittaker_near_terminating": whittaker_near_terminating_table,
     "whittaker_w_complex_large": whittaker_w_complex_large_tables,
     "coulomb": coulomb_tables,
     "coulomb_low_order": coulomb_low_order_tables,
