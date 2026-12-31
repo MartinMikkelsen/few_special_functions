@@ -164,7 +164,10 @@ function, its error on the same points is shown for comparison.
 | `struve_h` | ν ∈ [0.51, 1.25], x ∈ [1, 150] | 5.6e-14 | 1.0e-15 |
 | `jahnke_emden::lambda`, `lambda_derivative` | ν ∈ [−2.5, 200], \|x\| ∈ [1e-8, 1e5] | 1.4e-13 | 9.6e-13 (NaN at x = 1e5) |
 | `coulomb::phase`, `coulomb::aux_g` | the 61 points of `phi_dot` | 2.2e-14 | — |
-| `coulomb::phi_dot`, `coulomb::psi`, `coulomb::i` | ℓ ∈ {0, 0.5, 1, 1.5, 2, 3.5, 4, 6}, η ∈ {−0.7, 0.2, 0.5, 1.2, 2}, ρ ∈ [0.5, 5] | 2.0e-10 (median 2e-14) | — |
+| `coulomb::f_complex`, `coulomb::phi` | ℓ ∈ {0, 1, 2.5, 6}, η ∈ [−2, 12], ρ ∈ [5, 100] | 6.7e-14 | — |
+| `coulomb::phi_dot` | same | 3.4e-12 | — |
+| `coulomb::m_regularized` | 81 points with \|a\| ≤ 27, b ∈ [−12, 48], \|z\| ∈ [8, 150] | 5.8e-14 | — |
+| `coulomb::phi_dot`, `coulomb::psi`, `coulomb::i` | ℓ ∈ {0, 0.5, 1, 1.5, 2, 3.5, 4, 6}, η ∈ {−0.7, 0.2, 0.5, 1.2, 2}, ρ ∈ [0.5, 5] | 2.1e-13 | — |
 | `coulomb::psi_complex`, `coulomb::i_complex` | 12 points with complex η, ρ | 2.7e-14 | — |
 
 ## Provenance and license

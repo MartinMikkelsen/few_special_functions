@@ -8,8 +8,9 @@
 //!   expansion (DLMF section 5.11);
 //! - Kummer `M` and regularized `M`: the power series and Kummer's
 //!   transformation (DLMF section 13.2);
-//! - Tricomi `U`: the large-`z` expansion (DLMF section 13.7) and Taylor-series
-//!   integration of Kummer's equation (DLMF 13.2.1);
+//! - Tricomi `U` and, where its series cancels, Kummer `M`: the large-`z`
+//!   expansion (DLMF section 13.7) and Taylor-series integration of Kummer's
+//!   equation (DLMF 13.2.1);
 //! - Riemann zeta for real `s`: Euler–Maclaurin summation (DLMF section 25.2)
 //!   and the functional equation (DLMF section 25.4);
 //! - upper incomplete gamma: DLMF 8.7.1 and 8.9.2;
@@ -114,12 +115,23 @@ fn all_finite(values: &[Complex64]) -> bool {
         .all(|value| value.re.is_finite() && value.im.is_finite())
 }
 
+/// The terms of the Kummer series reach about `e^|z|` and its sum about
+/// `e^(Re z)`. Beyond this difference of the exponents the series is not used.
+const MAX_SERIES_LOSS: f64 = 3.0;
+
+/// Largest ratio of a term to the sum at which the Kummer series is accurate.
+const MAX_TERM_RATIO: f64 = 64.0;
+
+/// Largest `|z|` at which [`continue_regularized_series`] tries the series.
+const MAX_SERIES_START: f64 = 8.0;
+
 const COMPLEX_NAN: Complex64 = Complex64::new(f64::NAN, f64::NAN);
 
 /// Kummer's function `M(a, b, z)` by its power series (DLMF 13.2.2), after
 /// Kummer's transformation (DLMF 13.2.39) when `Re z < 0`. The series stops
 /// when a term past the zeros of `Re b + n` falls below `4 ε max(1, |sum|)`; reaching
 /// [`MAX_KUMMER_TERMS`] reports [`SpecialError::NoConvergence`] for `family`.
+/// Where its terms cancel, the value comes from [`kummer_m_regularized`].
 /// Arguments that are not finite give NaN.
 pub(crate) fn kummer_m(
     a: Complex64,
@@ -131,7 +143,14 @@ pub(crate) fn kummer_m(
         return Ok(COMPLEX_NAN);
     }
     if z.re < 0.0 {
-        return Ok(z.exp() * kummer_m_series(b - a, NO_OFFSET, b, -z, family)?.0);
+        return Ok(z.exp() * kummer_m(b - a, b, -z, family)?);
+    }
+    if z.norm() - z.re > MAX_SERIES_LOSS
+        && !is_nonpositive_integer(a)
+        && let gamma = gamma_complex(b)
+        && all_finite(&[gamma])
+    {
+        return Ok(gamma * kummer_m_regularized(a, b, z, family)?);
     }
     Ok(kummer_m_series(a, NO_OFFSET, b, z, family)?.0)
 }
@@ -212,7 +231,8 @@ fn cos_pi_complex(z: Complex64) -> Complex64 {
 /// `1/Γ(z)` and its derivative `−ψ(z)/Γ(z)`. Both are entire; for `Re z < 1/2`
 /// they come from the reflection formula `1/Γ(z) = Γ(1 − z) sin(πz)/π`, so the
 /// derivative is finite at the poles of Γ, where it equals `(−1)^k k!` at
-/// `z = −k`.
+/// `z = −k`. Every term of [`regularized_series`] inherits the error of the
+/// value, so real `z` uses the real Γ, which is accurate to the last digit.
 fn reciprocal_gamma_with_derivative(z: Complex64) -> (Complex64, Complex64) {
     if z.re < 0.5 {
         let one_minus_z = Complex64::new(1.0, 0.0) - z;
@@ -223,7 +243,12 @@ fn reciprocal_gamma_with_derivative(z: Complex64) -> (Complex64, Complex64) {
             gamma_reflected * (cos_pi_complex(z) - digamma_complex(one_minus_z) * sin / PI),
         )
     } else {
-        let value = (-log_gamma_complex(z)).exp();
+        // Γ overflows beyond 171.
+        let value = if z.im == 0.0 && z.re < 170.0 {
+            Complex64::from(1.0 / libm::tgamma(z.re))
+        } else {
+            (-log_gamma_complex(z)).exp()
+        };
         (value, -digamma_complex(z) * value)
     }
 }
@@ -269,10 +294,13 @@ impl CompensatedSum {
     }
 }
 
-/// `M(a, b, z) / Γ(b)` by its power series (DLMF 13.2.4), with the same
-/// transformation, cap and treatment of non-finite arguments as
-/// [`kummer_m`]. The series stops when a term falls below
-/// `4 ε max(|sum|, ε max_n |term_n|)`.
+/// `M(a, b, z) / Γ(b)`, with the same transformation, cap and treatment of
+/// non-finite arguments as [`kummer_m`].
+///
+/// The power series (DLMF 13.2.4) is used where its terms do not cancel, and,
+/// without the transformation, where it is a polynomial. Elsewhere the value comes from the two large-`z`
+/// expansions of `U` (DLMF 13.2.41) if both reach double precision, and
+/// otherwise from [`continue_regularized_series`].
 pub(crate) fn kummer_m_regularized(
     a: Complex64,
     b: Complex64,
@@ -282,37 +310,226 @@ pub(crate) fn kummer_m_regularized(
     if !all_finite(&[a, b, z]) {
         return Ok(COMPLEX_NAN);
     }
+    if is_nonpositive_integer(a) {
+        // A polynomial, whose terms cancel least for Re z < 0.
+        return Ok(regularized_series::<1>(a, b, z, family)?.solutions[0].0);
+    }
+    if is_nonpositive_integer(b) {
+        // DLMF 13.2.5 with n = 1 - b. The value is proportional to (a)_n, which
+        // can be small, and b - a would lose digits of it.
+        let n = 1.0 - b.re;
+        let mut factor = Complex64::new(1.0, 0.0);
+        let mut index = 0.0;
+        while index < n && all_finite(&[factor]) && factor.norm() > f64::MIN_POSITIVE {
+            factor *= (a + index) * z;
+            index += 1.0;
+        }
+        if index == n && all_finite(&[factor]) && factor.norm() > f64::MIN_POSITIVE {
+            return Ok(factor * kummer_m_regularized(a + n, (1.0 + n).into(), z, family)?);
+        }
+    }
     if z.re < 0.0 {
         return Ok(z.exp() * kummer_m_regularized(b - a, b, -z, family)?);
     }
+    if let Some([value]) = accurate_regularized_series::<1>(a, b, z, family)? {
+        return Ok(value);
+    }
+    if let Some(value) = kummer_m_regularized_asymptotic(a, b, z) {
+        return Ok(value);
+    }
+    Ok(continue_regularized_series::<1>(a, b, z, family)?[0])
+}
 
-    let mut coefficient = Complex64::new(1.0, 0.0);
-    let mut sum = CompensatedSum::new(reciprocal_gamma(b));
+/// `M(a, b, z) / Γ(b)` for `Re z >= 0` from DLMF 13.2.41, or `None` unless the
+/// large-`z` expansions of both `U` reach double precision and their terms do
+/// not cancel.
+fn kummer_m_regularized_asymptotic(a: Complex64, b: Complex64, z: Complex64) -> Option<Complex64> {
+    let (first, _) = tricomi_u_asymptotic(a, b, z)?;
+    let (second, _) = tricomi_u_asymptotic(b - a, b, -z)?;
+    // -z is e^(-πi) z above the real axis and e^(πi) z below it.
+    let sign = if z.im > 0.0 { 1.0 } else { -1.0 };
+    // e^(±πix) from the real and imaginary parts of x: cos(πx) ± i sin(πx) cancels.
+    let exp_pi_i = |x: Complex64| {
+        let real = Complex64::from(x.re);
+        Complex64::new(cos_pi_complex(real).re, sign * sin_pi_complex(real).re)
+            * (-sign * PI * x.im).exp()
+    };
+    let first = exp_pi_i(a) * reciprocal_gamma(b - a) * first;
+    let second = exp_pi_i(a - b) * reciprocal_gamma(a) * z.exp() * second;
+    let value = first + second;
+    (all_finite(&[value]) && first.norm() + second.norm() <= 16.0 * value.norm()).then_some(value)
+}
+
+/// The sums of [`regularized_series`].
+struct RegularizedSeries<const N: usize> {
+    /// `(w, z dw/dz)` for `w = M/Γ(b)` and, if `N = 3`, its derivatives in `a`
+    /// and `b`.
+    solutions: [(Complex64, Complex64); N],
+    /// Largest ratio of a term to its sum, over the `N` sums of `w`.
+    loss: f64,
+}
+
+/// `M(a, b, z) / Γ(b)` by its power series (DLMF 13.2.4), and for `N = 3` its
+/// partial derivatives in `a` and `b` by the series differentiated term by term.
+///
+/// With `c_n = (a)_n zⁿ / n!`, the terms are `c_n / Γ(b + n)`,
+/// `(∂c_n/∂a) / Γ(b + n)` and `c_n (1/Γ)′(b + n)`. `∂c_n/∂a` follows the
+/// recurrence of `c_n`, so it stays finite where `(a)_n` vanishes. Once
+/// `Re b + n > 1/2`, the terms follow from the ones before, so that `c_n` alone
+/// cannot overflow. The series stops when each term falls below
+/// `4 ε max(|sum|, ε max_n |term_n|)` of its own sum.
+fn regularized_series<const N: usize>(
+    a: Complex64,
+    b: Complex64,
+    z: Complex64,
+    family: &'static str,
+) -> Result<RegularizedSeries<N>, SpecialError> {
+    let zero = Complex64::new(0.0, 0.0);
+    // The first N of c_n/Γ(b+n), (∂c_n/∂a)/Γ(b+n), c_n (1/Γ)′(b+n).
+    let mut coefficient = [Complex64::new(1.0, 0.0), zero];
+    let (reciprocal, reciprocal_derivative) = reciprocal_gamma_with_derivative(b);
+    let mut terms = [reciprocal, zero, reciprocal_derivative];
+    let mut digamma = zero;
+    let mut sums: [CompensatedSum; N] = std::array::from_fn(|k| CompensatedSum::new(terms[k]));
+    let mut derivatives: [CompensatedSum; N] = std::array::from_fn(|_| CompensatedSum::new(zero));
     let max_terms = iteration_cap(MAX_KUMMER_TERMS);
     for index in 1..=max_terms {
         let previous = (index - 1) as f64;
-        coefficient *= (a + previous) * z / index as f64;
-        let term = coefficient * reciprocal_gamma(b + index as f64);
-        sum.add(term);
-        if regularized_series_may_stop(index, b) && sum.negligible(term) {
-            return Ok(sum.sum);
+        let factor = z / index as f64;
+        let a_previous = a + previous;
+        let b_previous = b + previous;
+        if b_previous.re > 0.5 {
+            if N > 1 {
+                if digamma == zero {
+                    digamma = digamma_complex(b_previous);
+                }
+                digamma += 1.0 / b_previous;
+            }
+            let ratio = factor / b_previous;
+            terms[1] = (terms[1] * a_previous + terms[0]) * ratio;
+            terms[0] *= a_previous * ratio;
+            terms[2] = -digamma * terms[0];
+        } else {
+            coefficient[1] = (coefficient[1] * a_previous + coefficient[0]) * factor;
+            coefficient[0] *= a_previous * factor;
+            let (reciprocal, reciprocal_derivative) =
+                reciprocal_gamma_with_derivative(b + index as f64);
+            terms = [
+                coefficient[0] * reciprocal,
+                coefficient[1] * reciprocal,
+                coefficient[0] * reciprocal_derivative,
+            ];
+        }
+        for k in 0..N {
+            sums[k].add(terms[k]);
+            derivatives[k].add(index as f64 * terms[k]);
+        }
+        if regularized_series_may_stop(index, b)
+            && (0..N).all(|k| {
+                sums[k].negligible(terms[k]) && derivatives[k].negligible(index as f64 * terms[k])
+            })
+        {
+            return Ok(RegularizedSeries {
+                solutions: std::array::from_fn(|k| (sums[k].sum, derivatives[k].sum)),
+                loss: sums
+                    .iter()
+                    .map(|sum| sum.peak / sum.sum.norm())
+                    .fold(0.0, f64::max),
+            });
         }
     }
     Err(SpecialError::no_convergence(family, max_terms))
 }
 
+/// The values of [`regularized_series`] at `z`, `Re z >= 0`, or `None` where its
+/// terms cancel. The series is summed only where the exponents allow an accurate
+/// sum, or where `a` is so close to a nonpositive integer that `M` is nearly a
+/// polynomial. There `1/Γ(a)` is small, and [`continue_regularized_series`]
+/// loses digits.
+fn accurate_regularized_series<const N: usize>(
+    a: Complex64,
+    b: Complex64,
+    z: Complex64,
+    family: &'static str,
+) -> Result<Option<[Complex64; N]>, SpecialError> {
+    let nearest = a.re.round();
+    let nearly_polynomial = nearest <= 0.0 && (a - nearest).norm() < 0.01;
+    if z.norm() - z.re > MAX_SERIES_LOSS && !nearly_polynomial {
+        return Ok(None);
+    }
+    let series = regularized_series::<N>(a, b, z, family)?;
+    Ok((series.loss <= MAX_TERM_RATIO).then(|| series.solutions.map(|(value, _)| value)))
+}
+
+/// The values of [`regularized_series`] at `z`, `Re z >= 0`, where the series
+/// itself cancels: it is summed at a smaller argument on the ray through `z`
+/// and Kummer's equation, with its derivatives in `a` and `b`, is integrated
+/// outward from there by Taylor series.
+///
+/// On this half-plane M does not decrease relative to the other solutions as
+/// `|z|` grows, unless `1/Γ(a)` is small, so the integration is stable. Next to
+/// a nonpositive integer `b`, the derivative in `b` behaves like `z^0` for `|z|`
+/// up to about `|b|`, and rounding errors like `z^(1-b)`. The integration
+/// starts where the product of this growth and the cancellation in the series
+/// is smallest.
+fn continue_regularized_series<const N: usize>(
+    a: Complex64,
+    b: Complex64,
+    z: Complex64,
+    family: &'static str,
+) -> Result<[Complex64; N], SpecialError> {
+    let radius = z.norm();
+    let (reach, exponent) = if N > 1 && b.re < 1.0 {
+        (radius.min(b.norm()), 1.0 - b.re)
+    } else {
+        (0.0, 0.0)
+    };
+    let mut trial = radius.min(MAX_SERIES_START.max(reach));
+    let mut position = trial;
+    let mut start = regularized_series::<N>(a, b, z * (trial / radius), family)?;
+    let growth = |from: f64| (reach / from).max(1.0).powf(exponent);
+    let mut smallest = start.loss * growth(trial);
+    let mut loss = start.loss;
+    while loss > 8.0 && trial > 1e-2 {
+        trial *= 0.75;
+        let series = regularized_series::<N>(a, b, z * (trial / radius), family)?;
+        loss = series.loss;
+        if smallest.is_nan() || loss * growth(trial) < smallest {
+            smallest = loss * growth(trial);
+            position = trial;
+            start = series;
+        }
+    }
+    let mut solutions = start.solutions;
+    let max_steps = iteration_cap(MAX_TRICOMI_STEPS);
+    let mut steps = 0_usize;
+    while position < radius {
+        if steps == max_steps {
+            return Err(SpecialError::no_convergence(family, max_steps));
+        }
+        let next = (position + longest_taylor_step(a, b, position)).min(radius);
+        solutions = advance_kummer_equation(
+            (a, b),
+            z * (position / radius),
+            Complex64::new((next - position) / position, 0.0),
+            solutions,
+            f64::EPSILON / 4.0,
+            family,
+        )?;
+        position = next;
+        steps += 1;
+    }
+    Ok(solutions.map(|(value, _)| value))
+}
+
 /// `M(a, b, z) / Γ(b)` and its partial derivatives in `a` and `b`, as
 /// `[value, ∂/∂a, ∂/∂b]`.
 ///
-/// The series of [`kummer_m_regularized`] is differentiated term by term:
-/// with `c_n = (a)_n zⁿ / n!`, the terms are `c_n / Γ(b + n)`,
-/// `(∂c_n/∂a) / Γ(b + n)` and `c_n (1/Γ)′(b + n)`. `∂c_n/∂a` follows the
-/// recurrence of `c_n`, so it stays finite where `(a)_n` vanishes. For
-/// `Re z < 0`, Kummer's transformation `M(a, b, z)/Γ(b) = e^z M(b − a, b, −z)/Γ(b)`
-/// is applied first and the chain rule maps its derivatives back. The series
-/// stops when each of the three terms meets the stopping rule of
-/// [`kummer_m_regularized`] for its own sum, with the same cap and treatment
-/// of non-finite arguments as [`kummer_m`].
+/// For `Re z < 0`, Kummer's transformation `M(a, b, z)/Γ(b) = e^z M(b − a, b, −z)/Γ(b)`
+/// is applied first and the chain rule maps its derivatives back. The values
+/// are those of [`regularized_series`], or of [`continue_regularized_series`]
+/// where the series cancels. The treatment of non-finite arguments is that of
+/// [`kummer_m`].
 pub(crate) fn kummer_m_regularized_with_parameter_derivatives(
     a: Complex64,
     b: Complex64,
@@ -328,38 +545,10 @@ pub(crate) fn kummer_m_regularized_with_parameter_derivatives(
         let exp_z = z.exp();
         return Ok([exp_z * value, -exp_z * d_first, exp_z * (d_first + d_b)]);
     }
-
-    let mut coefficient = Complex64::new(1.0, 0.0);
-    let mut coefficient_d_a = Complex64::new(0.0, 0.0);
-    let (reciprocal, reciprocal_derivative) = reciprocal_gamma_with_derivative(b);
-    let mut value = CompensatedSum::new(reciprocal);
-    let mut d_a = CompensatedSum::new(Complex64::new(0.0, 0.0));
-    let mut d_b = CompensatedSum::new(reciprocal_derivative);
-    let max_terms = iteration_cap(MAX_KUMMER_TERMS);
-    for index in 1..=max_terms {
-        let factor = z / index as f64;
-        let a_previous = a + (index - 1) as f64;
-        coefficient_d_a = (coefficient_d_a * a_previous + coefficient) * factor;
-        coefficient *= a_previous * factor;
-        let (reciprocal, reciprocal_derivative) =
-            reciprocal_gamma_with_derivative(b + index as f64);
-        let terms = [
-            coefficient * reciprocal,
-            coefficient_d_a * reciprocal,
-            coefficient * reciprocal_derivative,
-        ];
-        value.add(terms[0]);
-        d_a.add(terms[1]);
-        d_b.add(terms[2]);
-        if regularized_series_may_stop(index, b)
-            && value.negligible(terms[0])
-            && d_a.negligible(terms[1])
-            && d_b.negligible(terms[2])
-        {
-            return Ok([value.sum, d_a.sum, d_b.sum]);
-        }
+    if let Some(values) = accurate_regularized_series::<3>(a, b, z, family)? {
+        return Ok(values);
     }
-    Err(SpecialError::no_convergence(family, max_terms))
+    continue_regularized_series::<3>(a, b, z, family)
 }
 
 /// Terms of the large-`z` expansion of `U` tried before a larger `|z|`.
@@ -428,46 +617,69 @@ fn tricomi_u_asymptotic(
     None
 }
 
+/// Longest step of [`advance_kummer_equation`] at `|z| = position`. The Taylor
+/// series converges for steps shorter than `|z|`; the parameters in the
+/// denominator keep its terms from growing before they decrease.
+fn longest_taylor_step(a: Complex64, b: Complex64, position: f64) -> f64 {
+    (position / (4.0 + a.norm() + b.norm())).min(1.0)
+}
+
 /// Advances a solution of Kummer's equation `z w″ + (b − z) w′ − a w = 0`
 /// from `z` to `z (1 + ratio)` by its Taylor series at `z`. The solution is given
 /// and returned as `(w, z w′)`, which overflows no earlier than `w` itself as
 /// `z → 0`. A result that overflows is returned as it is. The series stops when
 /// its terms fall below `tolerance` of the sum.
-fn advance_kummer_equation(
+///
+/// For `N = 3` the other two solutions are the derivatives of `w` in `a` and in
+/// `b`. They obey the differentiated equation, which has the additional terms
+/// `w` and `−w′` on its right-hand side.
+fn advance_kummer_equation<const N: usize>(
     (a, b): (Complex64, Complex64),
     z: Complex64,
     ratio: Complex64,
-    (value, scaled_derivative): (Complex64, Complex64),
+    solutions: [(Complex64, Complex64); N],
     tolerance: f64,
     family: &'static str,
-) -> Result<(Complex64, Complex64), SpecialError> {
+) -> Result<[(Complex64, Complex64); N], SpecialError> {
     // `current` and `next` are w⁽ⁿ⁾ stepⁿ/n! for consecutive n.
     let step = ratio * z;
-    let mut current = value;
-    let mut next = scaled_derivative * ratio;
-    let mut sum = current + next;
-    let mut derivative_sum = next;
+    let mut current = solutions.map(|(value, _)| value);
+    let mut next = solutions.map(|(_, scaled_derivative)| scaled_derivative * ratio);
+    let mut sums: [Complex64; N] = std::array::from_fn(|k| current[k] + next[k]);
+    let mut derivative_sums = next;
     let mut small_terms = 0;
     for n in 0..MAX_TRICOMI_TAYLOR_TERMS {
         let n = n as f64;
-        let following = ratio * ((n + a) * step * current - (n + 1.0) * (n + b - z) * next)
-            / ((n + 1.0) * (n + 2.0));
-        (current, next) = (next, following);
-        sum += next;
-        let derivative_term = (n + 2.0) * next;
-        derivative_sum += derivative_term;
-        if !all_finite(&[sum, derivative_sum]) {
-            return Ok((sum, derivative_sum));
-        }
-        if next.norm() <= tolerance * sum.norm()
-            && derivative_term.norm() <= tolerance * derivative_sum.norm()
-        {
-            small_terms += 1;
-            if small_terms == 2 {
-                return Ok((sum, derivative_sum * (1.0 + ratio) / ratio));
+        let from_current = (n + a) * step;
+        let from_next = (n + 1.0) * (n + b - z);
+        let scale = ratio / ((n + 1.0) * (n + 2.0));
+        let following: [Complex64; N] = std::array::from_fn(|k| {
+            let mut sum = from_current * current[k] - from_next * next[k];
+            if k == 1 {
+                sum += step * current[0];
+            } else if k == 2 {
+                sum -= (n + 1.0) * next[0];
             }
-        } else {
-            small_terms = 0;
+            scale * sum
+        });
+        (current, next) = (next, following);
+        let mut small = true;
+        for k in 0..N {
+            sums[k] += next[k];
+            let derivative_term = (n + 2.0) * next[k];
+            derivative_sums[k] += derivative_term;
+            small &= next[k].norm() <= tolerance * sums[k].norm()
+                && derivative_term.norm() <= tolerance * derivative_sums[k].norm();
+        }
+        if !(all_finite(&sums) && all_finite(&derivative_sums)) {
+            return Ok(std::array::from_fn(|k| (sums[k], derivative_sums[k])));
+        }
+        small_terms = if small { small_terms + 1 } else { 0 };
+        if small_terms == 2 {
+            let scale = (1.0 + ratio) / ratio;
+            return Ok(std::array::from_fn(|k| {
+                (sums[k], derivative_sums[k] * scale)
+            }));
         }
     }
     Err(SpecialError::no_convergence(
@@ -618,17 +830,16 @@ pub(crate) fn tricomi_u_with_loss(
         }
     };
 
-    // The Taylor series converges for steps shorter than |z|; the parameters
-    // in the denominator keep its terms from growing before they decrease.
-    let longest_step = |position: f64| (position / (4.0 + a.norm() + b.norm())).min(1.0);
+    let longest_step = |position: f64| longest_taylor_step(a, b, position);
     // For the error growth, w and z w′ are scaled to comparable size.
     let scale = 1.0 + a.norm() + b.norm();
     let mut growth = ErrorGrowth::new();
     let mut advance = |from: Complex64, ratio: Complex64, (w, d): (Complex64, Complex64)| {
-        let next =
-            advance_kummer_equation((a, b), from, ratio, (w, d), f64::EPSILON / 4.0, family)?;
+        let [next] =
+            advance_kummer_equation((a, b), from, ratio, [(w, d)], f64::EPSILON / 4.0, family)?;
         let (v, e) = ErrorGrowth::across((w, d / scale));
-        let (v, e) = advance_kummer_equation((a, b), from, ratio, (v, e * scale), 0.05, family)?;
+        let [(v, e)] =
+            advance_kummer_equation((a, b), from, ratio, [(v, e * scale)], 0.05, family)?;
         growth.record((next.0, next.1 / scale), (v, e / scale));
         Ok::<_, SpecialError>(next)
     };
