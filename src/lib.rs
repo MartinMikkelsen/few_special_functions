@@ -23,10 +23,12 @@
 //! Arguments outside a function's domain give NaN. Functions whose algorithm
 //! iterates also have a `*_checked` form returning `Result<_, SpecialError>`:
 //! it reports [`SpecialError::NoConvergence`] when an iteration reaches its
-//! cap, and the plain form returns NaN in that case. Each module documents its
-//! caps and tolerances. Parameters that select an algorithm or a finite set of
-//! orders are typed, for example [`clausen::ClausenOrder`], and counts that
-//! must be positive are `NonZeroUsize` or `NonZeroU32`.
+//! cap, and Whittaker W reports [`SpecialError::LossOfAccuracy`] when rounding
+//! errors leave few or no correct digits. The plain form returns NaN in these
+//! cases. Each module documents its caps and tolerances. Parameters that select
+//! an algorithm or a finite set of orders are typed, for example
+//! [`clausen::ClausenOrder`], and counts that must be positive are
+//! `NonZeroUsize` or `NonZeroU32`.
 //!
 //! ## SciPy counterparts
 //!
