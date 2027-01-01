@@ -123,40 +123,59 @@ const MAX_SERIES_LOSS: f64 = 3.0;
 const MAX_TERM_RATIO: f64 = 64.0;
 /// Maximum estimated rounding-error growth accepted for Kummer M.
 pub(crate) const MAX_KUMMER_LOSS: f64 = 1e13;
-/// Loss estimates within this factor do not reliably distinguish the two
+/// Error estimates within this factor do not reliably distinguish the two
 /// independent Kummer paths; prefer regularized continuation in that range.
 pub(crate) const KUMMER_ESTIMATE_TIE_FACTOR: f64 = 8.0;
 
+/// A value of Kummer's function with its estimated error.
 #[derive(Clone, Copy)]
 pub(crate) struct KummerEstimate {
     pub(crate) value: Complex64,
-    /// Estimated rounding-error growth, in units of machine epsilon.
-    pub(crate) loss: f64,
+    /// Estimated absolute error, in units of machine epsilon. Unlike the
+    /// relative [`loss`](Self::loss), it is meaningful where `value` vanishes.
+    pub(crate) size: f64,
 }
 
 impl KummerEstimate {
-    fn new(value: Complex64, loss: f64) -> Self {
+    /// The product with `factor`, whose own relative error is `loss`.
+    fn scaled(self, factor: Complex64, loss: f64) -> Self {
+        let value = factor * self.value;
         Self {
             value,
-            loss: if loss.is_finite() {
-                loss.max(0.0)
-            } else {
-                f64::INFINITY
-            },
+            size: factor.norm() * self.size + loss * value.norm(),
         }
     }
 
-    fn from_series(value: Complex64, size: f64) -> Self {
-        let norm = value.norm();
-        Self::new(
-            value,
-            if norm > 0.0 {
-                size / norm
-            } else {
-                f64::INFINITY
-            },
-        )
+    /// Estimated rounding-error growth: the size relative to the value.
+    /// Infinite at a zero, unless the value and its error both underflow.
+    pub(crate) fn loss(&self) -> f64 {
+        if self.value == Complex64::new(0.0, 0.0) && self.size < f64::MIN_POSITIVE {
+            return 0.0;
+        }
+        let loss = self.size / self.value.norm();
+        if loss.is_finite() {
+            loss
+        } else {
+            f64::INFINITY
+        }
     }
+}
+
+/// Whether the errors of a function and its derivative, given as `(modulus,
+/// absolute error in units of machine epsilon)`, are below `max_loss` relative
+/// to the larger of the two. `unit` converts the derivative to the units of the
+/// function.
+///
+/// Solutions of a second-order linear equation have no common zero with their
+/// derivatives at an ordinary point, so this accepts accurate values next to a
+/// zero, where the relative error is unbounded.
+pub(crate) fn accurate_next_to_zero(
+    (value, size): (f64, f64),
+    (derivative, derivative_size): (f64, f64),
+    unit: f64,
+    max_loss: f64,
+) -> bool {
+    size + unit * derivative_size <= max_loss * value.max(unit * derivative)
 }
 
 /// Whether the Kummer series has enough geometric cancellation to use its
@@ -176,7 +195,8 @@ const COMPLEX_NAN: Complex64 = Complex64::new(f64::NAN, f64::NAN);
 /// [`MAX_KUMMER_TERMS`] reports [`SpecialError::NoConvergence`] for `family`.
 /// Where its terms cancel, the direct series and regularized evaluation are
 /// compared by their estimated rounding-error growth. If neither estimate is
-/// below [`MAX_KUMMER_LOSS`], the function reports [`SpecialError::LossOfAccuracy`].
+/// below [`MAX_KUMMER_LOSS`], the function reports [`SpecialError::LossOfAccuracy`],
+/// except next to a zero (see [`accurate_next_to_zero`]).
 /// Arguments that are not finite give NaN.
 pub(crate) fn kummer_m(
     a: Complex64,
@@ -184,31 +204,60 @@ pub(crate) fn kummer_m(
     z: Complex64,
     family: &'static str,
 ) -> Result<Complex64, SpecialError> {
-    Ok(kummer_m_with_loss(a, b, z, family)?.value)
+    let estimate = kummer_m_estimate(a, b, z, family)?;
+    check_kummer_estimate(estimate, (a, b, z), family, || {
+        // dM/dz = (a/b) M(a + 1, b + 1, z)
+        Ok(kummer_m_estimate(a + 1.0, b + 1.0, z, family)?.scaled(a / b, 0.0))
+    })
 }
 
-/// Kummer M with the estimated rounding-error growth returned to callers that
-/// combine it with other numerical methods.
-pub(crate) fn kummer_m_with_loss(
+/// The value of `estimate` if it is accurate, where `derivative` gives the
+/// derivative in `z` of the estimated function.
+fn check_kummer_estimate(
+    estimate: KummerEstimate,
+    (a, b, z): (Complex64, Complex64, Complex64),
+    family: &'static str,
+    derivative: impl FnOnce() -> Result<KummerEstimate, SpecialError>,
+) -> Result<Complex64, SpecialError> {
+    if estimate.loss() <= MAX_KUMMER_LOSS || !all_finite(&[estimate.value]) {
+        return Ok(estimate.value);
+    }
+    // The scale of z d/dz in Kummer's equation, as in `continue_regularized_series`.
+    let unit = z.norm() / (1.0 + a.norm() + b.norm());
+    if let Ok(derivative) = derivative()
+        && accurate_next_to_zero(
+            (estimate.value.norm(), estimate.size),
+            (derivative.value.norm(), derivative.size),
+            unit,
+            MAX_KUMMER_LOSS,
+        )
+    {
+        return Ok(estimate.value);
+    }
+    Err(SpecialError::LossOfAccuracy { family })
+}
+
+/// Kummer M with its estimated error, which the caller must check. Arguments
+/// that are not finite give NaN.
+pub(crate) fn kummer_m_estimate(
     a: Complex64,
     b: Complex64,
     z: Complex64,
     family: &'static str,
 ) -> Result<KummerEstimate, SpecialError> {
     if !all_finite(&[a, b, z]) {
-        return Ok(KummerEstimate::new(COMPLEX_NAN, 0.0));
+        return Ok(KummerEstimate {
+            value: COMPLEX_NAN,
+            size: 0.0,
+        });
     }
     if z.re < 0.0 {
-        let estimate = kummer_m_with_loss(b - a, b, -z, family)?;
-        return Ok(KummerEstimate::new(
-            z.exp() * estimate.value,
-            estimate.loss + 16.0,
-        ));
+        return Ok(kummer_m_estimate(b - a, b, -z, family)?.scaled(z.exp(), 16.0));
     }
     let direct = kummer_m_series(a, NO_OFFSET, b, z, family)
-        .map(|(value, size)| KummerEstimate::from_series(value, size));
+        .map(|(value, size)| KummerEstimate { value, size });
     let direct_needs_alternative = match &direct {
-        Ok(estimate) => estimate.loss > MAX_KUMMER_LOSS,
+        Ok(estimate) => estimate.loss() > MAX_KUMMER_LOSS,
         Err(_) => true,
     };
     let try_regularized = kummer_m_terms_may_cancel(z) || direct_needs_alternative;
@@ -218,7 +267,7 @@ pub(crate) fn kummer_m_with_loss(
             Some(
                 kummer_m_regularized_estimate(a, b, z, family).map(|estimate| {
                     // Include the rounding in Γ(b) and the final multiplication.
-                    KummerEstimate::new(gamma * estimate.value, estimate.loss + 64.0)
+                    estimate.scaled(gamma, 64.0)
                 }),
             )
         } else {
@@ -235,23 +284,19 @@ fn select_kummer_estimate(
     family: &'static str,
 ) -> Result<KummerEstimate, SpecialError> {
     let best = best_kummer_estimate(candidates, family)?;
-    let best = if let [Some(Ok(direct)), Some(Ok(regularized))] = candidates
+    if let [Some(Ok(direct)), Some(Ok(regularized))] = candidates
         && all_finite(&[direct.value, regularized.value])
-        && direct.loss <= MAX_KUMMER_LOSS
-        && regularized.loss <= MAX_KUMMER_LOSS
-        && regularized.loss <= KUMMER_ESTIMATE_TIE_FACTOR * direct.loss
+        && direct.loss() <= MAX_KUMMER_LOSS
+        && regularized.loss() <= MAX_KUMMER_LOSS
+        && regularized.size <= KUMMER_ESTIMATE_TIE_FACTOR * direct.size
     {
-        regularized
-    } else {
-        best
-    };
-    if best.loss <= MAX_KUMMER_LOSS {
-        Ok(best)
-    } else {
-        Err(SpecialError::LossOfAccuracy { family })
+        return Ok(regularized);
     }
+    Ok(best)
 }
 
+/// The finite candidate with the smallest absolute error. Relative errors do not
+/// rank candidates next to a zero, where an inaccurate value is the larger one.
 fn best_kummer_estimate<const N: usize>(
     candidates: [Option<Result<KummerEstimate, SpecialError>>; N],
     family: &'static str,
@@ -264,7 +309,7 @@ fn best_kummer_estimate<const N: usize>(
             Ok(estimate) => {
                 had_result = true;
                 if all_finite(&[estimate.value])
-                    && best.is_none_or(|current: KummerEstimate| estimate.loss < current.loss)
+                    && best.is_none_or(|current: KummerEstimate| estimate.size < current.size)
                 {
                     best = Some(estimate);
                 }
@@ -423,7 +468,8 @@ impl CompensatedSum {
 
 /// `M(a, b, z) / Γ(b)`, with the same transformation, cap and treatment of
 /// non-finite arguments as [`kummer_m`]. A continuation whose estimated loss is
-/// greater than [`MAX_KUMMER_LOSS`] reports [`SpecialError::LossOfAccuracy`].
+/// greater than [`MAX_KUMMER_LOSS`] reports [`SpecialError::LossOfAccuracy`],
+/// except next to a zero.
 ///
 /// The power series (DLMF 13.2.4) is used where its terms do not cancel, and,
 /// without the transformation, where it is a polynomial. Elsewhere the value comes from the two large-`z`
@@ -436,11 +482,10 @@ pub(crate) fn kummer_m_regularized(
     family: &'static str,
 ) -> Result<Complex64, SpecialError> {
     let estimate = kummer_m_regularized_estimate(a, b, z, family)?;
-    if estimate.loss <= MAX_KUMMER_LOSS || !all_finite(&[estimate.value]) {
-        Ok(estimate.value)
-    } else {
-        Err(SpecialError::LossOfAccuracy { family })
-    }
+    check_kummer_estimate(estimate, (a, b, z), family, || {
+        // With w = M(a, b, z)/Γ(b), dw/dz = a M(a + 1, b + 1, z)/Γ(b + 1).
+        Ok(kummer_m_regularized_estimate(a + 1.0, b + 1.0, z, family)?.scaled(a, 0.0))
+    })
 }
 
 fn kummer_m_regularized_estimate(
@@ -450,12 +495,14 @@ fn kummer_m_regularized_estimate(
     family: &'static str,
 ) -> Result<KummerEstimate, SpecialError> {
     if !all_finite(&[a, b, z]) {
-        return Ok(KummerEstimate::new(COMPLEX_NAN, 0.0));
+        return Ok(KummerEstimate {
+            value: COMPLEX_NAN,
+            size: 0.0,
+        });
     }
     if is_nonpositive_integer(a) {
         // A polynomial, whose terms cancel least for Re z < 0.
-        let series = regularized_series::<1>(a, b, z, family)?;
-        return Ok(KummerEstimate::new(series.solutions[0].0, series.loss));
+        return Ok(regularized_series::<1>(a, b, z, family)?.estimate());
     }
     if is_nonpositive_integer(b) {
         // DLMF 13.2.5 with n = 1 - b. The value is proportional to (a)_n, which
@@ -469,34 +516,25 @@ fn kummer_m_regularized_estimate(
         }
         if index == n && all_finite(&[factor]) && factor.norm() > f64::MIN_POSITIVE {
             let estimate = kummer_m_regularized_estimate(a + n, (1.0 + n).into(), z, family)?;
-            return Ok(KummerEstimate::new(
-                factor * estimate.value,
-                estimate.loss + 16.0 * n,
-            ));
+            return Ok(estimate.scaled(factor, 16.0 * n));
         }
     }
     if z.re < 0.0 {
-        let estimate = kummer_m_regularized_estimate(b - a, b, -z, family)?;
-        return Ok(KummerEstimate::new(
-            z.exp() * estimate.value,
-            estimate.loss + 16.0,
-        ));
+        return Ok(kummer_m_regularized_estimate(b - a, b, -z, family)?.scaled(z.exp(), 16.0));
     }
-    let direct = regularized_series::<1>(a, b, z, family)
-        .map(|series| KummerEstimate::new(series.solutions[0].0, series.loss));
+    let direct = regularized_series::<1>(a, b, z, family).map(|series| series.estimate());
     if let Ok(estimate) = &direct
-        && estimate.loss <= MAX_TERM_RATIO
+        && estimate.loss() <= MAX_TERM_RATIO
     {
         return Ok(*estimate);
     }
     if let Some(value) = kummer_m_regularized_asymptotic(a, b, z) {
-        return Ok(KummerEstimate::new(value, 16.0));
+        return Ok(KummerEstimate {
+            value,
+            size: 16.0 * value.norm(),
+        });
     }
-    let continued = continue_regularized_series::<1>(a, b, z, family)?;
-    Ok(KummerEstimate::new(
-        continued.solutions[0].0,
-        continued.loss,
-    ))
+    Ok(continue_regularized_series::<1>(a, b, z, family)?.estimate())
 }
 
 /// `M(a, b, z) / Γ(b)` for `Re z >= 0` from DLMF 13.2.41, or `None` unless the
@@ -526,6 +564,17 @@ struct RegularizedSeries<const N: usize> {
     solutions: [(Complex64, Complex64); N],
     /// Largest ratio of a term to its sum, over the `N` sums of `w`.
     loss: f64,
+    /// Estimated absolute error of `M/Γ(b)`, in units of machine epsilon.
+    size: f64,
+}
+
+impl RegularizedSeries<1> {
+    fn estimate(&self) -> KummerEstimate {
+        KummerEstimate {
+            value: self.solutions[0].0,
+            size: self.size,
+        }
+    }
 }
 
 /// `M(a, b, z) / Γ(b)` by its power series (DLMF 13.2.4), and for `N = 3` its
@@ -594,6 +643,7 @@ fn regularized_series<const N: usize>(
                     .iter()
                     .map(|sum| sum.peak / sum.sum.norm())
                     .fold(0.0, f64::max),
+                size: sums[0].peak,
             });
         }
     }
@@ -693,14 +743,19 @@ fn continue_regularized_series<const N: usize>(
         position = next;
         steps += 1;
     }
-    let loss = if N == 1 {
-        let (value, derivative) = solutions[0];
-        let scale_ratio = value.norm().max(derivative.norm() / scale) / value.norm();
-        (smallest + 1.0) * error_growth.loss() * scale_ratio
+    let (value, derivative) = solutions[0];
+    let (loss, size) = if N == 1 {
+        let size =
+            (smallest + 1.0) * error_growth.loss() * value.norm().max(derivative.norm() / scale);
+        (size / value.norm(), size)
     } else {
-        smallest
+        (smallest, smallest * value.norm())
     };
-    Ok(RegularizedSeries { solutions, loss })
+    Ok(RegularizedSeries {
+        solutions,
+        loss,
+        size,
+    })
 }
 
 /// `M(a, b, z) / Γ(b)` and its partial derivatives in `a` and `b`, as
@@ -1342,7 +1397,7 @@ mod tests {
         assert!(direct_error > 6e-3 && direct_error < 7e-3);
         assert!(continued_error > 1e40);
         assert!(direct.1 / direct.0.norm() > MAX_KUMMER_LOSS);
-        assert!(continued.loss > MAX_KUMMER_LOSS);
+        assert!(continued.loss() > MAX_KUMMER_LOSS);
         let expected_error = Err(SpecialError::LossOfAccuracy { family: "test" });
         assert_eq!(kummer_m(a, b, z, "test"), expected_error);
         assert_eq!(kummer_m_regularized(a, b, z, "test"), expected_error);

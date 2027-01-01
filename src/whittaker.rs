@@ -35,10 +35,10 @@
 use crate::SpecialError;
 use crate::error::iteration_cap;
 use crate::numerics::{
-    ErrorGrowth, KUMMER_ESTIMATE_TIE_FACTOR, MAX_KUMMER_LOSS, cancels, gamma_complex, integrate,
-    integrate_power_singularity, is_nonpositive_integer, kummer_m_series,
-    kummer_m_terms_may_cancel, kummer_m_with_loss, log_gamma_complex, reciprocal_gamma,
-    reciprocal_gamma_offset, tricomi_u_with_loss,
+    ErrorGrowth, KUMMER_ESTIMATE_TIE_FACTOR, MAX_KUMMER_LOSS, accurate_next_to_zero, cancels,
+    gamma_complex, integrate, integrate_power_singularity, is_nonpositive_integer,
+    kummer_m_estimate, kummer_m_series, kummer_m_terms_may_cancel, log_gamma_complex,
+    reciprocal_gamma, reciprocal_gamma_offset, tricomi_u_with_loss,
 };
 use num_complex::Complex64;
 use std::f64::consts::PI;
@@ -210,15 +210,46 @@ impl std::ops::Mul<Estimate> for Complex64 {
     }
 }
 
-fn checked_m_estimate(estimate: Estimate) -> Result<Complex64, SpecialError> {
+/// The value of M, or of M' if `derivative`, if `estimate` is accurate. Next to
+/// a zero its error is compared with the other of the two functions, from `other`.
+fn checked_m_estimate(
+    estimate: Estimate,
+    (kappa, mu, z): (Complex64, Complex64, Complex64),
+    derivative: bool,
+    other: MFormula,
+) -> Result<Complex64, SpecialError> {
     if !finite(estimate.value)
         || estimate.value == Complex64::new(0.0, 0.0)
         || estimate.loss() <= MAX_WHITTAKER_M_LOSS
     {
-        Ok(estimate.value)
-    } else {
-        Err(SpecialError::LossOfAccuracy { family: FAMILY })
+        return Ok(estimate.value);
     }
+    let wave_number = local_wave_number(kappa, mu, z);
+    let unit = if derivative {
+        wave_number
+    } else {
+        1.0 / wave_number
+    };
+    if let Ok(other) = other(kappa, mu, z)
+        && accurate_next_to_zero(
+            (estimate.value.norm(), estimate.size),
+            (other.value.norm(), other.size),
+            unit,
+            MAX_WHITTAKER_M_LOSS,
+        )
+    {
+        return Ok(estimate.value);
+    }
+    Err(SpecialError::LossOfAccuracy { family: FAMILY })
+}
+
+/// The scale of `d/dz` in Whittaker's equation
+/// `W'' = (1/4 - kappa/z + (mu^2 - 1/4)/z^2) W`.
+fn local_wave_number(kappa: Complex64, mu: Complex64, z: Complex64) -> f64 {
+    (0.25 - kappa / z + (mu * mu - 0.25) / (z * z))
+        .norm()
+        .sqrt()
+        + 1.0 / z.norm()
 }
 
 /// `exp(-z/2) M(a, b, z)` for `a` and `b - a` from [`half_plus_difference`].
@@ -256,24 +287,23 @@ fn scaled_kummer_m(
             Err(_) => true,
         };
     let (value, size) = if stable {
-        // The Whittaker-specific series used to sum M directly even when its
-        // terms are much larger than its value. The term-size estimate avoids
-        // switching for moderate complex arguments where the series is still
-        // accurate. Use the shared regularized Kummer path once it has lost
-        // digits; it includes both large-z branches and continues from a small
-        // argument if their asymptotic forms cancel. Keep its estimated loss
-        // so the caller can compare this formula with its other methods.
-        let stable = kummer_m_with_loss(parameter + error, b, z, FAMILY);
+        // The term-size estimate avoids switching for moderate complex
+        // arguments where the series is still accurate. Use the shared
+        // regularized Kummer path once it has lost digits; it includes both
+        // large-z branches and continues from a small argument if their
+        // asymptotic forms cancel. Keep its estimated error so the caller can
+        // compare this formula with its other methods.
+        let stable = kummer_m_estimate(parameter + error, b, z, FAMILY);
         match (direct, stable) {
             (Ok(direct), Ok(stable)) => {
-                if direct.loss() * KUMMER_ESTIMATE_TIE_FACTOR < stable.loss {
+                if direct.size * KUMMER_ESTIMATE_TIE_FACTOR < stable.size {
                     (direct.value, direct.size)
                 } else {
-                    (stable.value, stable.loss * stable.value.norm())
+                    (stable.value, stable.size)
                 }
             }
-            (Ok(direct), Err(_)) if direct.loss() <= MAX_KUMMER_LOSS => (direct.value, direct.size),
-            (Err(_), Ok(stable)) => (stable.value, stable.loss * stable.value.norm()),
+            (Ok(direct), Err(_)) if finite(direct.value) => (direct.value, direct.size),
+            (Err(_), Ok(stable)) => (stable.value, stable.size),
             (Ok(_), Err(_)) => return Err(SpecialError::LossOfAccuracy { family: FAMILY }),
             (Err(SpecialError::LossOfAccuracy { .. }), Err(_))
             | (Err(_), Err(SpecialError::LossOfAccuracy { .. })) => {
@@ -405,7 +435,12 @@ fn m_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, Sp
             return Ok(propagate_m(kappa, mu, z)?.0);
         }
     }
-    checked_m_estimate(m_formula_for_m(kappa, mu, z)?)
+    checked_m_estimate(
+        m_formula_for_m(kappa, mu, z)?,
+        (kappa, mu, z),
+        false,
+        d_m_formula_for_m,
+    )
 }
 
 /// Loss up to which the result of the first method, [`w_connection`], is used.
@@ -712,13 +747,9 @@ fn w_value(
     }
     // The relative error is also large next to a zero, where the value is small
     // but not wrong. W and W' have no common zero, so the errors of both are
-    // compared with the larger one, W' in units of the local wave number from
-    // Whittaker's equation W'' = (1/4 - kappa/z + (mu^2 - 1/4)/z^2) W.
+    // compared with the larger one, W' in units of the local wave number.
     let (other_loss, other) = w_estimate(kappa, mu, z, !derivative)?;
-    let wave_number = (0.25 - kappa / z + (mu * mu - 0.25) / (z * z))
-        .norm()
-        .sqrt()
-        + 1.0 / z.norm();
+    let wave_number = local_wave_number(kappa, mu, z);
     let unit = if derivative {
         wave_number
     } else {
@@ -1069,10 +1100,15 @@ pub fn d_whittaker_m_complex_checked(
         return Ok(propagate_m(kappa, mu, z)?.1);
     }
     if m_is_polynomial(kappa, mu, z) {
-        return checked_m_estimate(d_m_formula(kappa, mu, z)?);
+        return checked_m_estimate(d_m_formula(kappa, mu, z)?, (kappa, mu, z), true, m_formula);
     }
     if z.re <= 0.0 || z.norm() <= 300.0 {
-        return checked_m_estimate(d_m_formula_for_m(kappa, mu, z)?);
+        return checked_m_estimate(
+            d_m_formula_for_m(kappa, mu, z)?,
+            (kappa, mu, z),
+            true,
+            m_formula_for_m,
+        );
     }
     let value = m_core(kappa, mu, z)?;
     let a = mu - kappa + 0.5;

@@ -1,6 +1,7 @@
 use few_special_functions::whittaker::{
-    d_whittaker_m, d_whittaker_m_complex, d_whittaker_w, d_whittaker_w_complex, whittaker_m,
-    whittaker_m_complex, whittaker_w, whittaker_w_complex,
+    d_whittaker_m, d_whittaker_m_complex, d_whittaker_m_complex_checked, d_whittaker_w,
+    d_whittaker_w_complex, whittaker_m, whittaker_m_complex, whittaker_m_complex_checked,
+    whittaker_w, whittaker_w_complex,
 };
 use num_complex::Complex64;
 
@@ -141,4 +142,19 @@ fn real_api_rejects_negative_argument() {
 #[test]
 fn m_rejects_parameter_pole() {
     assert!(d_whittaker_m(0.2, -0.5, 1.0).is_nan());
+}
+
+/// `M_{0,1/2}(z) = 2 sinh(z/2)` has zeros at `2πik`, and its derivative
+/// `cosh(z/2)` at `πi(2k - 1)`.
+#[test]
+fn complex_m_is_finite_next_to_its_zeros() {
+    let (kappa, mu) = (Complex64::new(0.0, 0.0), Complex64::new(0.5, 0.0));
+    for k in 1..=40 {
+        let z = Complex64::new(0.0, f64::from(2 * k) * std::f64::consts::PI);
+        let value = whittaker_m_complex_checked(kappa, mu, z).unwrap();
+        assert!(value.norm() < 1e-11, "M, k = {k}: {value}");
+        let z = Complex64::new(0.0, f64::from(2 * k - 1) * std::f64::consts::PI);
+        let slope = d_whittaker_m_complex_checked(kappa, mu, z).unwrap();
+        assert!(slope.norm() < 1e-11, "M', k = {k}: {slope}");
+    }
 }
