@@ -63,6 +63,8 @@ const MAX_M_SERIES_LOSS: f64 = 1024.0;
 /// Kummer series' term-size estimate. It is also the point where an alternate
 /// Kummer method is tried before rejecting the direct sum.
 const MAX_WHITTAKER_M_LOSS: f64 = 1e12;
+/// Loss accepted for the large-negative-z Whittaker M formula before propagation.
+const MAX_LARGE_M_FORMULA_LOSS: f64 = 2048.0;
 /// Bound for the omitted algebraic branch of the Whittaker M asymptotic form.
 const MAX_M_ASYMPTOTIC_SECONDARY: f64 = 1e-14;
 
@@ -163,8 +165,9 @@ fn m_is_polynomial(kappa: Complex64, mu: Complex64, z: Complex64) -> bool {
         || terminates(half_plus_difference(mu, -kappa), z)
 }
 
-/// A value and the size of the terms that canceled in it, so that its relative
-/// error is about [`loss`](Self::loss) times that of the terms.
+/// A value and an absolute scale used to estimate relative loss. For a direct
+/// series this is the larger of its largest term's magnitude and the sum's
+/// magnitude; other methods may use an absolute error scale instead.
 #[derive(Clone, Copy)]
 struct Estimate {
     value: Complex64,
@@ -431,7 +434,15 @@ fn m_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, Sp
         {
             return Ok(value);
         }
-        if z.norm() > 300.0 && z.re < 0.0 && z.re <= z.norm() / 4.0 {
+        if z.norm() > 300.0 && z.re < 0.0 {
+            // A finite series sum can still have lost useful digits. Keep the
+            // fast formula only while its term-size estimate supports it.
+            if let Ok(estimate) = m_formula_for_m(kappa, mu, z)
+                && finite(estimate.value)
+                && estimate.loss() <= MAX_LARGE_M_FORMULA_LOSS
+            {
+                return Ok(estimate.value);
+            }
             return Ok(propagate_m(kappa, mu, z)?.0);
         }
     }
@@ -1097,6 +1108,13 @@ pub fn d_whittaker_m_complex_checked(
         return Ok(NAN);
     }
     if z.norm() > 300.0 && z.re < 0.0 && !m_is_polynomial(kappa, mu, z) {
+        // Stable Kummer can still lose digits on its series path; reject high loss.
+        if let Ok(estimate) = d_m_formula_for_m(kappa, mu, z)
+            && finite(estimate.value)
+            && estimate.loss() <= MAX_LARGE_M_FORMULA_LOSS
+        {
+            return Ok(estimate.value);
+        }
         return Ok(propagate_m(kappa, mu, z)?.1);
     }
     if m_is_polynomial(kappa, mu, z) {
@@ -1411,6 +1429,96 @@ mod tests {
             assert_eq!(whittaker_m_complex_checked(kappa, mu, z).err(), expected);
             assert!(d_whittaker_w_complex(kappa, mu, -z).re.is_nan());
         });
+    }
+
+    #[test]
+    fn large_negative_m_uses_stable_kummer_near_imaginary_axis() {
+        let kappa = Complex64::new(1.024019861060772, -0.3754638381858566);
+        let mu = Complex64::new(0.36834751109606589, -2.8660140107476888);
+        let z = Complex64::new(-11.577690197300868, -696.88701543397349);
+        assert!(!m_is_polynomial(kappa, mu, z));
+
+        let expected_m = Complex64::new(-0.6775157849184251, 1.8060837915919472);
+        let expected_dm = Complex64::new(0.3357596250387869, -0.9031420055949674);
+        let value = m_core(kappa, mu, z).unwrap();
+        let derivative = d_whittaker_m_complex_checked(kappa, mu, z).unwrap();
+        assert!((value - expected_m).norm() / expected_m.norm() < 1e-12);
+        assert!((derivative - expected_dm).norm() / expected_dm.norm() < 1e-12);
+    }
+
+    #[test]
+    fn large_negative_m_falls_back_when_stable_formula_has_high_loss() {
+        let kappa = Complex64::new(2.832505323583085, 6.030548139244747);
+        let mu = Complex64::new(-2.139739302857489, 2.4456581778925814);
+        let z = Complex64::new(-683.2590791865734, -0.09825301885700938);
+        let expected_m = Complex64::new(-1.925361861317003e158, -5.607001888628452e158);
+        let expected_dm = Complex64::new(9.217656738801886e157, 2.843928664580458e158);
+
+        let formula = m_formula_for_m(kappa, mu, z).unwrap();
+        let derivative_formula = d_m_formula_for_m(kappa, mu, z).unwrap();
+        assert!(finite(formula.value) && formula.loss() > MAX_LARGE_M_FORMULA_LOSS);
+        assert!(
+            finite(derivative_formula.value)
+                && derivative_formula.loss() > MAX_LARGE_M_FORMULA_LOSS
+        );
+        assert!((formula.value - expected_m).norm() / expected_m.norm() > 0.3);
+        assert!((derivative_formula.value - expected_dm).norm() / expected_dm.norm() > 0.3);
+
+        let propagated = propagate_m(kappa, mu, z).unwrap();
+        assert!((propagated.0 - expected_m).norm() / expected_m.norm() < 5e-9);
+        assert!((propagated.1 - expected_dm).norm() / expected_dm.norm() < 5e-9);
+        assert_eq!(m_core(kappa, mu, z).unwrap(), propagated.0);
+        assert_eq!(
+            d_whittaker_m_complex_checked(kappa, mu, z).unwrap(),
+            propagated.1
+        );
+    }
+
+    #[test]
+    fn large_negative_m_keeps_accurate_formula_at_medium_loss() {
+        let kappa = Complex64::new(0.34590014460806984, 2.7878655372475194);
+        let mu = Complex64::new(3.2023976319736445, -1.6950817420652688);
+        let z = Complex64::new(-347.27063622521655, 91.56747872757957);
+        let expected_m = Complex64::new(7.28705063755434e80, -7.115478916534469e80);
+        let expected_dm = Complex64::new(-3.69199148736163e80, 3.494886156197455e80);
+        let formula = m_formula_for_m(kappa, mu, z).unwrap();
+        let derivative_formula = d_m_formula_for_m(kappa, mu, z).unwrap();
+        assert!(formula.loss() < MAX_M_SERIES_LOSS);
+        assert!(derivative_formula.loss() > MAX_M_SERIES_LOSS);
+        assert!(derivative_formula.loss() <= MAX_LARGE_M_FORMULA_LOSS);
+        assert!((m_core(kappa, mu, z).unwrap() - expected_m).norm() / expected_m.norm() < 1e-10);
+        assert!(
+            (d_whittaker_m_complex_checked(kappa, mu, z).unwrap() - expected_dm).norm()
+                / expected_dm.norm()
+                < 1e-10
+        );
+        assert_eq!(m_core(kappa, mu, z).unwrap(), formula.value);
+        assert_eq!(
+            d_whittaker_m_complex_checked(kappa, mu, z).unwrap(),
+            derivative_formula.value
+        );
+    }
+
+    #[test]
+    fn large_negative_m_falls_back_when_stable_kummer_overflows() {
+        let kappa = Complex64::new(0.0, 0.0);
+        let mu = Complex64::new(0.0, 0.0);
+        let z = Complex64::new(-800.0, 0.0);
+        assert!(!m_is_polynomial(kappa, mu, z));
+
+        let m_formula = m_formula_for_m(kappa, mu, z);
+        let dm_formula = d_m_formula_for_m(kappa, mu, z);
+        assert!(m_formula.as_ref().is_err() || !finite(m_formula.as_ref().unwrap().value));
+        assert!(dm_formula.as_ref().is_err() || !finite(dm_formula.as_ref().unwrap().value));
+
+        let propagated = propagate_m(kappa, mu, z).unwrap();
+        assert!(finite(propagated.0));
+        assert!(finite(propagated.1));
+        assert_eq!(m_core(kappa, mu, z).unwrap(), propagated.0);
+        assert_eq!(
+            d_whittaker_m_complex_checked(kappa, mu, z).unwrap(),
+            propagated.1
+        );
     }
 
     #[test]
