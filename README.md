@@ -171,12 +171,11 @@ function, its error on the same points is shown for comparison.
 | `coulomb::phi_dot`, `coulomb::psi`, `coulomb::i` | ℓ ∈ {0, 0.5, 1, 1.5, 2, 3.5, 4, 6}, η ∈ {−0.7, 0.2, 0.5, 1.2, 2}, ρ ∈ [0.5, 5] | 2.1e-13 | — |
 | `coulomb::psi_complex`, `coulomb::i_complex` | 12 points with complex η, ρ | 2.7e-14 | — |
 
-Complex Whittaker M has a known limitation for large negative `Re μ`. A
-fixed-seed Python scan (seed `0x4D555F2026`) of 4,000 points used independent
-uniform draws for `Re κ ∈ [−40, 40]`, `Im κ ∈ [−10, 10]`, `Re μ ∈ [−30, 0]`,
-`Im μ ∈ [−10, 10]`, and uniform radius and angle for `|z| ∈ [0.01, 60]`.
-Relative errors exceeded `1e-8` for 959 M values and 963 dM/dz values on main
-at `899d48c`. Treat this region as unverified.
+Whittaker M and M′ with complex arguments lose accuracy for large `|Re κ|` and
+`|Re μ|`, mostly for `Re μ < 0`. The `*_checked` functions return
+`SpecialError::LossOfAccuracy`, and the others NaN, where the estimated error
+leaves few or no correct digits. Accepted values can still have relative errors
+up to about `1e-2` for `|Re κ| ≤ 40`, `|Re μ| ≤ 30` and `|z| ≤ 700`.
 
 ## Provenance and license
 

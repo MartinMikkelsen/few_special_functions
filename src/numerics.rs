@@ -945,9 +945,14 @@ pub(crate) struct ErrorGrowth {
 
 impl ErrorGrowth {
     pub(crate) fn new() -> Self {
+        Self::from_error(1.0)
+    }
+
+    /// The growth from a solution whose relative error is `error`.
+    pub(crate) fn from_error(error: f64) -> Self {
         Self {
             along: 0.0,
-            across: 1.0,
+            across: error,
         }
     }
 
@@ -962,13 +967,23 @@ impl ErrorGrowth {
         solution: (Complex64, Complex64),
         other: (Complex64, Complex64),
     ) {
+        self.record_with_error(solution, other, 1.0);
+    }
+
+    /// [`record`](Self::record) for a step with the relative error `error`.
+    pub(crate) fn record_with_error(
+        &mut self,
+        solution: (Complex64, Complex64),
+        other: (Complex64, Complex64),
+        error: f64,
+    ) {
         // Normalized first, as the squares can underflow.
         let norm = solution.0.norm().max(solution.1.norm());
         let (p, q) = (solution.0 / norm, solution.1 / norm);
         let (r, s) = (other.0 / norm, other.1 / norm);
         let square = p.norm_sqr() + q.norm_sqr();
         self.along += self.across * (p.conj() * r + q.conj() * s).norm() / square;
-        self.across = (self.across * (p * s - q * r).norm() / square).max(1.0);
+        self.across = (self.across * (p * s - q * r).norm() / square).max(error);
     }
 
     /// The relative error of the solution, in units of the error of one step.

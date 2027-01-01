@@ -1,3 +1,4 @@
+use few_special_functions::SpecialError;
 use few_special_functions::whittaker::{
     d_whittaker_m, d_whittaker_m_complex, d_whittaker_m_complex_checked, d_whittaker_w,
     d_whittaker_w_complex, whittaker_m, whittaker_m_complex, whittaker_m_complex_checked,
@@ -179,4 +180,46 @@ fn complex_m_is_finite_next_to_its_zeros() {
         let slope = d_whittaker_m_complex_checked(kappa, mu, z).unwrap();
         assert!(slope.norm() < 1e-11, "M', k = {k}: {slope}");
     }
+}
+
+/// Neither the Kummer formula nor the propagation from small `|z|` has correct
+/// digits here. In the second case the propagated solution is no longer M.
+#[test]
+fn large_negative_complex_m_reports_loss_of_accuracy() {
+    let expected = Err(SpecialError::LossOfAccuracy {
+        family: "whittaker",
+    });
+    for (kappa, mu, z) in [
+        (
+            Complex64::new(-37.00034732464121, -1.3270863267522834),
+            Complex64::new(-25.808674585522866, -8.185739733122698),
+            Complex64::new(-91.22942386498454, 495.1323750928252),
+        ),
+        (
+            Complex64::new(31.1732711682442, 8.327005785542003),
+            Complex64::new(-29.86425158136874, 7.028287206547272),
+            Complex64::new(-200.66105317359336, 581.337201794801),
+        ),
+    ] {
+        assert_eq!(whittaker_m_complex_checked(kappa, mu, z), expected);
+        assert_eq!(d_whittaker_m_complex_checked(kappa, mu, z), expected);
+    }
+}
+
+/// The Kummer formula has no correct digits here, but the propagation does.
+#[test]
+fn large_negative_complex_m_matches_mpmath() {
+    let kappa = Complex64::new(36.61516842470313, 2.339569634733431);
+    let mu = Complex64::new(-14.269651585919615, 4.332714928623638);
+    let z = Complex64::new(-358.40372044102816, 198.40061632678996);
+    relative(
+        whittaker_m_complex_checked(kappa, mu, z).unwrap(),
+        Complex64::new(7.519510640270956e108, 1.628303710895916e109),
+        1e-6,
+    );
+    relative(
+        d_whittaker_m_complex_checked(kappa, mu, z).unwrap(),
+        Complex64::new(-3.614452430598244e108, -9.654995887221644e108),
+        1e-6,
+    );
 }

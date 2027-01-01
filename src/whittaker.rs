@@ -63,8 +63,14 @@ const MAX_M_SERIES_LOSS: f64 = 1024.0;
 /// Kummer series' term-size estimate. It is also the point where an alternate
 /// Kummer method is tried before rejecting the direct sum.
 const MAX_WHITTAKER_M_LOSS: f64 = 1e12;
-/// Loss accepted for the large-negative-z Whittaker M formula before propagation.
-const MAX_LARGE_M_FORMULA_LOSS: f64 = 2048.0;
+/// Loss up to which the Kummer formula for M at large negative `z` is used
+/// without trying the slower [`propagate_m`], whose relative error is seldom
+/// below `1e-10`.
+const MAX_LARGE_M_FORMULA_LOSS: f64 = 1e5;
+/// Largest estimated loss accepted from [`propagate_m`]. Once the error is as
+/// large as M, the integration follows another solution and the estimate stops
+/// growing, at about `1e12`; the limit must stay well below that.
+const MAX_PROPAGATION_LOSS: f64 = 1e9;
 /// Bound for the omitted algebraic branch of the Whittaker M asymptotic form.
 const MAX_M_ASYMPTOTIC_SECONDARY: f64 = 1e-14;
 
@@ -379,23 +385,30 @@ fn d_m_formula_with_stable_kummer(
 }
 
 /// M and M' by Runge–Kutta integration of Whittaker's equation outward along
-/// the ray through `z`.
+/// the ray through `z`, with their estimated errors.
+///
+/// Where M decreases relative to the other solutions along the ray, as it can
+/// for `Re mu < 0`, they amplify its errors. The estimate follows a second
+/// solution over segments of several steps; above [`MAX_PROPAGATION_LOSS`] the
+/// result is [`SpecialError::LossOfAccuracy`].
 fn propagate_m(
     kappa: Complex64,
     mu: Complex64,
     z: Complex64,
-) -> Result<(Complex64, Complex64), SpecialError> {
+) -> Result<[Estimate; 2], SpecialError> {
+    /// Steps over which one growth factor of the error is measured.
+    const STEPS_PER_SEGMENT: usize = 500;
+
     let radius = z.norm();
     let direction = z / radius;
-    let mut position = 4.0;
+    let start = 4.0;
     let max_steps = iteration_cap(MAX_PROPAGATION_STEPS);
-    if (radius - position) / PROPAGATION_STEP > max_steps as f64 {
+    if (radius - start) / PROPAGATION_STEP > max_steps as f64 {
         return Err(SpecialError::no_convergence(FAMILY, max_steps));
     }
-    let initial_z = direction * position;
-    let mut value = m_formula(kappa, mu, initial_z)?.value;
-    let initial_derivative = d_m_formula(kappa, mu, initial_z)?.value;
-    let mut derivative = direction * initial_derivative;
+    let initial_z = direction * start;
+    let initial_value = m_formula(kappa, mu, initial_z)?;
+    let initial_derivative = d_m_formula(kappa, mu, initial_z)?;
     let acceleration = |radial_position: f64, amplitude: Complex64| {
         let argument = direction * radial_position;
         direction
@@ -403,9 +416,7 @@ fn propagate_m(
             * (0.25 - kappa / argument - (0.25 - mu * mu) / (argument * argument))
             * amplitude
     };
-
-    while position < radius {
-        let step = PROPAGATION_STEP.min(radius - position);
+    let advance = |position: f64, step: f64, (value, derivative): (Complex64, Complex64)| {
         let k1_value = derivative;
         let k1_derivative = acceleration(position, value);
         let k2_value = derivative + step * k1_derivative / 2.0;
@@ -414,13 +425,98 @@ fn propagate_m(
         let k3_derivative = acceleration(position + step / 2.0, value + step * k2_value / 2.0);
         let k4_value = derivative + step * k3_derivative;
         let k4_derivative = acceleration(position + step, value + step * k3_value);
-        value += step * (k1_value + 2.0 * k2_value + 2.0 * k3_value + k4_value) / 6.0;
-        derivative += step
-            * (k1_derivative + 2.0 * k2_derivative + 2.0 * k3_derivative + k4_derivative)
-            / 6.0;
-        position += step;
+        (
+            value + step * (k1_value + 2.0 * k2_value + 2.0 * k3_value + k4_value) / 6.0,
+            derivative
+                + step
+                    * (k1_derivative + 2.0 * k2_derivative + 2.0 * k3_derivative + k4_derivative)
+                    / 6.0,
+        )
+    };
+
+    let unit = local_wave_number(kappa, mu, initial_z);
+    let initial_loss = (initial_value.size + initial_derivative.size / unit)
+        / initial_value
+            .value
+            .norm()
+            .max(initial_derivative.value.norm() / unit);
+    let mut growth = ErrorGrowth::from_error(initial_loss.max(1.0));
+    let mut solution = (initial_value.value, direction * initial_derivative.value);
+    let steps = ((radius - start) / PROPAGATION_STEP).ceil() as usize;
+    // Computed from the index, so that its rounding errors do not accumulate.
+    let position = |index: usize| (start + index as f64 * PROPAGATION_STEP).min(radius);
+    for first in (0..steps).step_by(STEPS_PER_SEGMENT) {
+        let last = (first + STEPS_PER_SEGMENT).min(steps);
+        // The pairs (w, w') are measured in units of the local wave number.
+        let unit = local_wave_number(kappa, mu, direction * position(first));
+        let across = ErrorGrowth::across((solution.0, solution.1 / unit));
+        let mut other = (across.0, across.1 * unit);
+        for index in first..last {
+            let from = position(index);
+            let step = position(index + 1) - from;
+            solution = advance(from, step, solution);
+            other = advance(from, step, other);
+        }
+        // Rounding, and the first term that the Runge–Kutta step omits.
+        let truncation = (unit * PROPAGATION_STEP).powi(5) / 120.0;
+        let error = (last - first) as f64 * (1.0 + truncation / f64::EPSILON);
+        growth.record_with_error(
+            (solution.0, solution.1 / unit),
+            (other.0, other.1 / unit),
+            error,
+        );
     }
-    Ok((value, derivative / direction))
+
+    let loss = growth.loss();
+    if loss > MAX_PROPAGATION_LOSS {
+        return Err(SpecialError::LossOfAccuracy { family: FAMILY });
+    }
+    let unit = local_wave_number(kappa, mu, z);
+    let size = loss * solution.0.norm().max(solution.1.norm() / unit);
+    Ok([
+        Estimate {
+            value: solution.0,
+            size,
+        },
+        Estimate {
+            value: solution.1 / direction,
+            size: size * unit,
+        },
+    ])
+}
+
+/// M, or M' if `derivative`, for `|z| > 300` and `Re z < 0`: from the Kummer
+/// formula, or from [`propagate_m`] where that has the smaller estimated error.
+fn large_negative_m(
+    kappa: Complex64,
+    mu: Complex64,
+    z: Complex64,
+    derivative: bool,
+) -> Result<Complex64, SpecialError> {
+    let (formula, other): (MFormula, MFormula) = if derivative {
+        (d_m_formula_for_m, m_formula_for_m)
+    } else {
+        (m_formula_for_m, d_m_formula_for_m)
+    };
+    let from_formula = formula(kappa, mu, z)
+        .ok()
+        .filter(|estimate| finite(estimate.value));
+    if let Some(estimate) = from_formula
+        && estimate.loss() <= MAX_LARGE_M_FORMULA_LOSS
+    {
+        return Ok(estimate.value);
+    }
+    let part = usize::from(derivative);
+    let propagated = propagate_m(kappa, mu, z).map(|estimates| estimates[part]);
+    match (from_formula, propagated) {
+        (Some(estimate), Ok(propagated))
+            if finite(propagated.value) && propagated.size < estimate.size =>
+        {
+            Ok(propagated.value)
+        }
+        (Some(estimate), _) => checked_m_estimate(estimate, (kappa, mu, z), derivative, other),
+        (None, propagated) => Ok(propagated?.value),
+    }
 }
 
 fn m_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, SpecialError> {
@@ -435,15 +531,7 @@ fn m_core(kappa: Complex64, mu: Complex64, z: Complex64) -> Result<Complex64, Sp
             return Ok(value);
         }
         if z.norm() > 300.0 && z.re < 0.0 {
-            // A finite series sum can still have lost useful digits. Keep the
-            // fast formula only while its term-size estimate supports it.
-            if let Ok(estimate) = m_formula_for_m(kappa, mu, z)
-                && finite(estimate.value)
-                && estimate.loss() <= MAX_LARGE_M_FORMULA_LOSS
-            {
-                return Ok(estimate.value);
-            }
-            return Ok(propagate_m(kappa, mu, z)?.0);
+            return large_negative_m(kappa, mu, z, false);
         }
     }
     checked_m_estimate(
@@ -1108,14 +1196,7 @@ pub fn d_whittaker_m_complex_checked(
         return Ok(NAN);
     }
     if z.norm() > 300.0 && z.re < 0.0 && !m_is_polynomial(kappa, mu, z) {
-        // Stable Kummer can still lose digits on its series path; reject high loss.
-        if let Ok(estimate) = d_m_formula_for_m(kappa, mu, z)
-            && finite(estimate.value)
-            && estimate.loss() <= MAX_LARGE_M_FORMULA_LOSS
-        {
-            return Ok(estimate.value);
-        }
-        return Ok(propagate_m(kappa, mu, z)?.1);
+        return large_negative_m(kappa, mu, z, true);
     }
     if m_is_polynomial(kappa, mu, z) {
         return checked_m_estimate(d_m_formula(kappa, mu, z)?, (kappa, mu, z), true, m_formula);
@@ -1464,13 +1545,15 @@ mod tests {
         assert!((formula.value - expected_m).norm() / expected_m.norm() > 0.3);
         assert!((derivative_formula.value - expected_dm).norm() / expected_dm.norm() > 0.3);
 
-        let propagated = propagate_m(kappa, mu, z).unwrap();
-        assert!((propagated.0 - expected_m).norm() / expected_m.norm() < 5e-9);
-        assert!((propagated.1 - expected_dm).norm() / expected_dm.norm() < 5e-9);
-        assert_eq!(m_core(kappa, mu, z).unwrap(), propagated.0);
+        let propagated = propagate_m(kappa, mu, z)
+            .unwrap()
+            .map(|estimate| estimate.value);
+        assert!((propagated[0] - expected_m).norm() / expected_m.norm() < 5e-9);
+        assert!((propagated[1] - expected_dm).norm() / expected_dm.norm() < 5e-9);
+        assert_eq!(m_core(kappa, mu, z).unwrap(), propagated[0]);
         assert_eq!(
             d_whittaker_m_complex_checked(kappa, mu, z).unwrap(),
-            propagated.1
+            propagated[1]
         );
     }
 
@@ -1511,13 +1594,15 @@ mod tests {
         assert!(m_formula.as_ref().is_err() || !finite(m_formula.as_ref().unwrap().value));
         assert!(dm_formula.as_ref().is_err() || !finite(dm_formula.as_ref().unwrap().value));
 
-        let propagated = propagate_m(kappa, mu, z).unwrap();
-        assert!(finite(propagated.0));
-        assert!(finite(propagated.1));
-        assert_eq!(m_core(kappa, mu, z).unwrap(), propagated.0);
+        let propagated = propagate_m(kappa, mu, z)
+            .unwrap()
+            .map(|estimate| estimate.value);
+        assert!(finite(propagated[0]));
+        assert!(finite(propagated[1]));
+        assert_eq!(m_core(kappa, mu, z).unwrap(), propagated[0]);
         assert_eq!(
             d_whittaker_m_complex_checked(kappa, mu, z).unwrap(),
-            propagated.1
+            propagated[1]
         );
     }
 
