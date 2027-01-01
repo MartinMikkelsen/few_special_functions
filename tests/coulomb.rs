@@ -1,10 +1,11 @@
 use few_special_functions::coulomb::{
     aux_g_complex, aux_h_minus, aux_h_minus_complex, aux_h_plus, aux_h_plus_complex, d_minus,
     d_minus_complex, d_plus, d_plus_complex, eta, eta_complex, eta_from_energy,
-    eta_from_energy_complex, f, f_complex, f_dot, f_dot_complex, f_imag, f_imag_complex, g,
-    g_complex, gamow_w, gamow_w_complex, h_minus, h_minus_complex, h_plus, h_plus_complex,
-    i_complex, m_regularized, normalization, normalization_complex, phase_complex, phi,
-    phi_complex, phi_dot_complex, psi_complex, w_minus, w_minus_complex, w_plus, w_plus_complex,
+    eta_from_energy_complex, f, f_complex, f_complex_checked, f_dot, f_dot_complex, f_imag,
+    f_imag_complex, g, g_complex, gamow_w, gamow_w_complex, h_minus, h_minus_complex, h_plus,
+    h_plus_complex, i_complex, m_regularized, m_regularized_checked, normalization,
+    normalization_complex, phase_complex, phi, phi_complex, phi_dot_complex, psi_complex, w_minus,
+    w_minus_complex, w_plus, w_plus_complex,
 };
 use num_complex::Complex64;
 
@@ -191,4 +192,49 @@ fn finite_difference_helpers_are_consistent() {
 #[test]
 fn gamow_rejects_other_orders() {
     assert!(gamow_w(0.3, 1.0).is_nan());
+}
+
+/// `F_0(0, ρ) = sin ρ`, whose zeros lie next to the floating-point `kπ`.
+#[test]
+fn complex_f_is_finite_next_to_its_zeros() {
+    let zero = Complex64::new(0.0, 0.0);
+    for k in 1..=100 {
+        let rho = f64::from(k) * std::f64::consts::PI;
+        let value = f_complex_checked(zero, zero, rho.into()).unwrap();
+        assert!((value - rho.sin()).norm() < 1e-11, "k = {k}: {value}");
+    }
+}
+
+#[test]
+fn regularized_m_is_finite_at_its_zeros() {
+    let real = |x: f64| Complex64::new(x, 0.0);
+    // M(-1, b, z) = 1 - z/b, and M(-2, 1, z) = 1 - 2z + z²/2.
+    for (a, b, z) in [
+        (-1.0, 1.0, 1.0),
+        (-1.0, 2.0, 2.0),
+        (-2.0, 1.0, 2.0 - 2.0_f64.sqrt()),
+    ] {
+        let value = m_regularized_checked(real(a), real(b), real(z)).unwrap();
+        assert!(value.norm() < 1e-15, "M({a}, {b}, {z}) = {value}");
+    }
+    // M(1, 2, z) = (e^z - 1)/z.
+    for k in 1..=20 {
+        let z = Complex64::new(0.0, f64::from(k) * std::f64::consts::TAU);
+        let value = m_regularized_checked(real(1.0), real(2.0), z).unwrap();
+        assert!(value.norm() < 1e-12, "k = {k}: {value}");
+    }
+}
+
+/// The power series overflows here, although its value does not.
+#[test]
+fn regularized_m_survives_overflow_of_its_series() {
+    let value = m_regularized_checked(
+        Complex64::new(-21.958738767810324, -15.3937885578751),
+        Complex64::new(-35.911148508710596, -16.371419675739084),
+        Complex64::new(202.7712877476528, 668.5183478262283),
+    )
+    .unwrap();
+    // mpmath at 60 digits.
+    let expected = Complex64::new(7.82421055294e165, -8.66851849011e165);
+    assert!((value - expected).norm() < 1e-10 * expected.norm());
 }

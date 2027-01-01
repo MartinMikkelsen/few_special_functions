@@ -218,7 +218,8 @@ pub fn f_complex(ell: Complex64, eta: Complex64, rho: Complex64) -> Complex64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the Kummer M paths
+/// cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -273,7 +274,8 @@ pub fn f(ell: f64, eta: f64, rho: f64) -> f64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the Kummer M paths
+/// cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -817,7 +819,8 @@ pub fn m_regularized(alpha: Complex64, beta: Complex64, argument: Complex64) -> 
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -860,7 +863,8 @@ pub fn phi_complex(ell: Complex64, eta: Complex64, rho: Complex64) -> Complex64 
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -908,7 +912,8 @@ pub fn phi(ell: f64, eta: f64, rho: f64) -> Complex64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1157,7 +1162,8 @@ pub fn phi_dot(ell: f64, eta: f64, rho: f64, _step: Option<f64>) -> Complex64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1211,7 +1217,8 @@ pub fn phi_dot_complex(
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1259,7 +1266,8 @@ pub fn f_dot(ell: f64, eta: f64, rho: f64, step: Option<f64>) -> f64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the Kummer M paths
+/// cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1306,7 +1314,8 @@ pub fn f_dot_complex(
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the Kummer M paths
+/// cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1356,7 +1365,8 @@ pub fn psi(ell: f64, eta: f64, rho: f64, _step: Option<f64>) -> Complex64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1399,7 +1409,8 @@ pub fn psi_complex(ell: f64, eta: Complex64, rho: Complex64, _step: Option<f64>)
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1446,7 +1457,8 @@ pub fn i(ell: f64, eta: f64, rho: f64, _step: Option<f64>) -> Complex64 {
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///
@@ -1488,7 +1500,8 @@ pub fn i_complex(ell: f64, eta: Complex64, rho: Complex64, _step: Option<f64>) -
 /// # Errors
 ///
 /// [`SpecialError::NoConvergence`] if a method reaches its cap (see the module
-/// documentation).
+/// documentation), or [`SpecialError::LossOfAccuracy`] if the regularized
+/// Kummer paths cannot provide a reliable value.
 ///
 /// # Examples
 ///

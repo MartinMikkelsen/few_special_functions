@@ -121,6 +121,66 @@ const MAX_SERIES_LOSS: f64 = 3.0;
 
 /// Largest ratio of a term to the sum at which the Kummer series is accurate.
 const MAX_TERM_RATIO: f64 = 64.0;
+/// Maximum estimated rounding-error growth accepted for Kummer M.
+pub(crate) const MAX_KUMMER_LOSS: f64 = 1e13;
+/// Error estimates within this factor do not reliably distinguish the two
+/// independent Kummer paths; prefer regularized continuation in that range.
+pub(crate) const KUMMER_ESTIMATE_TIE_FACTOR: f64 = 8.0;
+
+/// A value of Kummer's function with its estimated error.
+#[derive(Clone, Copy)]
+pub(crate) struct KummerEstimate {
+    pub(crate) value: Complex64,
+    /// Estimated absolute error, in units of machine epsilon. Unlike the
+    /// relative [`loss`](Self::loss), it is meaningful where `value` vanishes.
+    pub(crate) size: f64,
+}
+
+impl KummerEstimate {
+    /// The product with `factor`, whose own relative error is `loss`.
+    fn scaled(self, factor: Complex64, loss: f64) -> Self {
+        let value = factor * self.value;
+        Self {
+            value,
+            size: factor.norm() * self.size + loss * value.norm(),
+        }
+    }
+
+    /// Estimated rounding-error growth: the size relative to the value.
+    /// Infinite at a zero, unless the value and its error both underflow.
+    pub(crate) fn loss(&self) -> f64 {
+        if self.value == Complex64::new(0.0, 0.0) && self.size < f64::MIN_POSITIVE {
+            return 0.0;
+        }
+        // The modulus of a partly overflowed sum can be infinite while both of
+        // its components are finite.
+        let norm = self.value.norm();
+        let loss = self.size / norm;
+        if norm.is_finite() && loss.is_finite() {
+            loss
+        } else {
+            f64::INFINITY
+        }
+    }
+}
+
+/// Whether the errors of a function and its derivative, given as `(modulus,
+/// absolute error in units of machine epsilon)`, are below `max_loss` relative
+/// to the larger of the two. `unit` converts the derivative to the units of the
+/// function.
+///
+/// Solutions of a second-order linear equation have no common zero with their
+/// derivatives at an ordinary point, so this accepts accurate values next to a
+/// zero, where the relative error is unbounded.
+pub(crate) fn accurate_next_to_zero(
+    (value, size): (f64, f64),
+    (derivative, derivative_size): (f64, f64),
+    unit: f64,
+    max_loss: f64,
+) -> bool {
+    size + unit * derivative_size <= max_loss * value.max(unit * derivative)
+}
+
 /// Whether the Kummer series has enough geometric cancellation to use its
 /// regularized evaluation path.
 pub(crate) fn kummer_m_terms_may_cancel(z: Complex64) -> bool {
@@ -136,7 +196,10 @@ const COMPLEX_NAN: Complex64 = Complex64::new(f64::NAN, f64::NAN);
 /// Kummer's transformation (DLMF 13.2.39) when `Re z < 0`. The series stops
 /// when a term past the zeros of `Re b + n` falls below `4 ε max(1, |sum|)`; reaching
 /// [`MAX_KUMMER_TERMS`] reports [`SpecialError::NoConvergence`] for `family`.
-/// Where its terms cancel, the value comes from [`kummer_m_regularized`].
+/// Where its terms cancel, the direct series and regularized evaluation are
+/// compared by their estimated rounding-error growth. If neither estimate is
+/// below [`MAX_KUMMER_LOSS`], the function reports [`SpecialError::LossOfAccuracy`],
+/// except next to a zero (see [`accurate_next_to_zero`]).
 /// Arguments that are not finite give NaN.
 pub(crate) fn kummer_m(
     a: Complex64,
@@ -144,20 +207,127 @@ pub(crate) fn kummer_m(
     z: Complex64,
     family: &'static str,
 ) -> Result<Complex64, SpecialError> {
+    let estimate = kummer_m_estimate(a, b, z, family)?;
+    check_kummer_estimate(estimate, (a, b, z), family, || {
+        // dM/dz = (a/b) M(a + 1, b + 1, z)
+        Ok(kummer_m_estimate(a + 1.0, b + 1.0, z, family)?.scaled(a / b, 0.0))
+    })
+}
+
+/// The value of `estimate` if it is accurate, where `derivative` gives the
+/// derivative in `z` of the estimated function.
+fn check_kummer_estimate(
+    estimate: KummerEstimate,
+    (a, b, z): (Complex64, Complex64, Complex64),
+    family: &'static str,
+    derivative: impl FnOnce() -> Result<KummerEstimate, SpecialError>,
+) -> Result<Complex64, SpecialError> {
+    if estimate.loss() <= MAX_KUMMER_LOSS || !all_finite(&[estimate.value]) {
+        return Ok(estimate.value);
+    }
+    // The scale of z d/dz in Kummer's equation, as in `continue_regularized_series`.
+    let unit = z.norm() / (1.0 + a.norm() + b.norm());
+    if let Ok(derivative) = derivative()
+        && accurate_next_to_zero(
+            (estimate.value.norm(), estimate.size),
+            (derivative.value.norm(), derivative.size),
+            unit,
+            MAX_KUMMER_LOSS,
+        )
+    {
+        return Ok(estimate.value);
+    }
+    Err(SpecialError::LossOfAccuracy { family })
+}
+
+/// Kummer M with its estimated error, which the caller must check. Arguments
+/// that are not finite give NaN.
+pub(crate) fn kummer_m_estimate(
+    a: Complex64,
+    b: Complex64,
+    z: Complex64,
+    family: &'static str,
+) -> Result<KummerEstimate, SpecialError> {
     if !all_finite(&[a, b, z]) {
-        return Ok(COMPLEX_NAN);
+        return Ok(KummerEstimate {
+            value: COMPLEX_NAN,
+            size: 0.0,
+        });
     }
     if z.re < 0.0 {
-        return Ok(z.exp() * kummer_m(b - a, b, -z, family)?);
+        return Ok(kummer_m_estimate(b - a, b, -z, family)?.scaled(z.exp(), 16.0));
     }
-    if kummer_m_terms_may_cancel(z)
-        && !is_nonpositive_integer(a)
-        && let gamma = gamma_complex(b)
-        && all_finite(&[gamma])
+    let direct = kummer_m_series(a, NO_OFFSET, b, z, family)
+        .map(|(value, size)| KummerEstimate { value, size });
+    let direct_needs_alternative = match &direct {
+        Ok(estimate) => estimate.loss() > MAX_KUMMER_LOSS,
+        Err(_) => true,
+    };
+    let try_regularized = kummer_m_terms_may_cancel(z) || direct_needs_alternative;
+    let regularized = if try_regularized && !is_nonpositive_integer(a) {
+        let gamma = gamma_complex(b);
+        if all_finite(&[gamma]) {
+            Some(
+                kummer_m_regularized_estimate(a, b, z, family).map(|estimate| {
+                    // Include the rounding in Γ(b) and the final multiplication.
+                    estimate.scaled(gamma, 64.0)
+                }),
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    select_kummer_estimate([Some(direct), regularized], family)
+}
+
+fn select_kummer_estimate(
+    candidates: [Option<Result<KummerEstimate, SpecialError>>; 2],
+    family: &'static str,
+) -> Result<KummerEstimate, SpecialError> {
+    let best = best_kummer_estimate(candidates, family)?;
+    if let [Some(Ok(direct)), Some(Ok(regularized))] = candidates
+        && all_finite(&[direct.value, regularized.value])
+        && direct.loss() <= MAX_KUMMER_LOSS
+        && regularized.loss() <= MAX_KUMMER_LOSS
+        && regularized.size <= KUMMER_ESTIMATE_TIE_FACTOR * direct.size
     {
-        return Ok(gamma * kummer_m_regularized(a, b, z, family)?);
+        return Ok(regularized);
     }
-    Ok(kummer_m_series(a, NO_OFFSET, b, z, family)?.0)
+    Ok(best)
+}
+
+/// The finite candidate with the smallest absolute error. Relative errors do not
+/// rank candidates next to a zero, where an inaccurate value is the larger one.
+fn best_kummer_estimate<const N: usize>(
+    candidates: [Option<Result<KummerEstimate, SpecialError>>; N],
+    family: &'static str,
+) -> Result<KummerEstimate, SpecialError> {
+    let mut best = None;
+    let mut last_error = None;
+    let mut had_result = false;
+    for candidate in candidates.into_iter().flatten() {
+        match candidate {
+            Ok(estimate) => {
+                had_result = true;
+                if all_finite(&[estimate.value])
+                    && best.is_none_or(|current: KummerEstimate| estimate.size < current.size)
+                {
+                    best = Some(estimate);
+                }
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if let Some(best) = best {
+        return Ok(best);
+    }
+    if had_result || matches!(last_error, Some(SpecialError::LossOfAccuracy { .. })) {
+        Err(SpecialError::LossOfAccuracy { family })
+    } else {
+        Err(last_error.unwrap_or_else(|| SpecialError::no_convergence(family, MAX_KUMMER_TERMS)))
+    }
 }
 
 const NO_OFFSET: Complex64 = Complex64::new(0.0, 0.0);
@@ -300,7 +470,9 @@ impl CompensatedSum {
 }
 
 /// `M(a, b, z) / Γ(b)`, with the same transformation, cap and treatment of
-/// non-finite arguments as [`kummer_m`].
+/// non-finite arguments as [`kummer_m`]. A continuation whose estimated loss is
+/// greater than [`MAX_KUMMER_LOSS`] reports [`SpecialError::LossOfAccuracy`],
+/// except next to a zero.
 ///
 /// The power series (DLMF 13.2.4) is used where its terms do not cancel, and,
 /// without the transformation, where it is a polynomial. Elsewhere the value comes from the two large-`z`
@@ -312,12 +484,28 @@ pub(crate) fn kummer_m_regularized(
     z: Complex64,
     family: &'static str,
 ) -> Result<Complex64, SpecialError> {
+    let estimate = kummer_m_regularized_estimate(a, b, z, family)?;
+    check_kummer_estimate(estimate, (a, b, z), family, || {
+        // With w = M(a, b, z)/Γ(b), dw/dz = a M(a + 1, b + 1, z)/Γ(b + 1).
+        Ok(kummer_m_regularized_estimate(a + 1.0, b + 1.0, z, family)?.scaled(a, 0.0))
+    })
+}
+
+fn kummer_m_regularized_estimate(
+    a: Complex64,
+    b: Complex64,
+    z: Complex64,
+    family: &'static str,
+) -> Result<KummerEstimate, SpecialError> {
     if !all_finite(&[a, b, z]) {
-        return Ok(COMPLEX_NAN);
+        return Ok(KummerEstimate {
+            value: COMPLEX_NAN,
+            size: 0.0,
+        });
     }
     if is_nonpositive_integer(a) {
         // A polynomial, whose terms cancel least for Re z < 0.
-        return Ok(regularized_series::<1>(a, b, z, family)?.solutions[0].0);
+        return Ok(regularized_series::<1>(a, b, z, family)?.estimate());
     }
     if is_nonpositive_integer(b) {
         // DLMF 13.2.5 with n = 1 - b. The value is proportional to (a)_n, which
@@ -330,19 +518,26 @@ pub(crate) fn kummer_m_regularized(
             index += 1.0;
         }
         if index == n && all_finite(&[factor]) && factor.norm() > f64::MIN_POSITIVE {
-            return Ok(factor * kummer_m_regularized(a + n, (1.0 + n).into(), z, family)?);
+            let estimate = kummer_m_regularized_estimate(a + n, (1.0 + n).into(), z, family)?;
+            return Ok(estimate.scaled(factor, 16.0 * n));
         }
     }
     if z.re < 0.0 {
-        return Ok(z.exp() * kummer_m_regularized(b - a, b, -z, family)?);
+        return Ok(kummer_m_regularized_estimate(b - a, b, -z, family)?.scaled(z.exp(), 16.0));
     }
-    if let Some([value]) = accurate_regularized_series::<1>(a, b, z, family)? {
-        return Ok(value);
+    let direct = regularized_series::<1>(a, b, z, family).map(|series| series.estimate());
+    if let Ok(estimate) = &direct
+        && estimate.loss() <= MAX_TERM_RATIO
+    {
+        return Ok(*estimate);
     }
     if let Some(value) = kummer_m_regularized_asymptotic(a, b, z) {
-        return Ok(value);
+        return Ok(KummerEstimate {
+            value,
+            size: 16.0 * value.norm(),
+        });
     }
-    Ok(continue_regularized_series::<1>(a, b, z, family)?[0])
+    Ok(continue_regularized_series::<1>(a, b, z, family)?.estimate())
 }
 
 /// `M(a, b, z) / Γ(b)` for `Re z >= 0` from DLMF 13.2.41, or `None` unless the
@@ -372,6 +567,17 @@ struct RegularizedSeries<const N: usize> {
     solutions: [(Complex64, Complex64); N],
     /// Largest ratio of a term to its sum, over the `N` sums of `w`.
     loss: f64,
+    /// Estimated absolute error of `M/Γ(b)`, in units of machine epsilon.
+    size: f64,
+}
+
+impl RegularizedSeries<1> {
+    fn estimate(&self) -> KummerEstimate {
+        KummerEstimate {
+            value: self.solutions[0].0,
+            size: self.size,
+        }
+    }
 }
 
 /// `M(a, b, z) / Γ(b)` by its power series (DLMF 13.2.4), and for `N = 3` its
@@ -440,6 +646,7 @@ fn regularized_series<const N: usize>(
                     .iter()
                     .map(|sum| sum.peak / sum.sum.norm())
                     .fold(0.0, f64::max),
+                size: sums[0].peak,
             });
         }
     }
@@ -456,14 +663,14 @@ fn accurate_regularized_series<const N: usize>(
     b: Complex64,
     z: Complex64,
     family: &'static str,
-) -> Result<Option<[Complex64; N]>, SpecialError> {
+) -> Result<Option<RegularizedSeries<N>>, SpecialError> {
     let nearest = a.re.round();
     let nearly_polynomial = nearest <= 0.0 && (a - nearest).norm() < 0.01;
     if z.norm() - z.re > MAX_SERIES_LOSS && !nearly_polynomial {
         return Ok(None);
     }
     let series = regularized_series::<N>(a, b, z, family)?;
-    Ok((series.loss <= MAX_TERM_RATIO).then(|| series.solutions.map(|(value, _)| value)))
+    Ok((series.loss <= MAX_TERM_RATIO).then_some(series))
 }
 
 /// The values of [`regularized_series`] at `z`, `Re z >= 0`, where the series
@@ -482,7 +689,7 @@ fn continue_regularized_series<const N: usize>(
     b: Complex64,
     z: Complex64,
     family: &'static str,
-) -> Result<[Complex64; N], SpecialError> {
+) -> Result<RegularizedSeries<N>, SpecialError> {
     let radius = z.norm();
     let (reach, exponent) = if N > 1 && b.re < 1.0 {
         (radius.min(b.norm()), 1.0 - b.re)
@@ -507,24 +714,51 @@ fn continue_regularized_series<const N: usize>(
     }
     let mut solutions = start.solutions;
     let max_steps = iteration_cap(MAX_TRICOMI_STEPS);
+    let scale = 1.0 + a.norm() + b.norm();
+    let mut error_growth = ErrorGrowth::new();
     let mut steps = 0_usize;
     while position < radius {
         if steps == max_steps {
             return Err(SpecialError::no_convergence(family, max_steps));
         }
         let next = (position + longest_taylor_step(a, b, position)).min(radius);
-        solutions = advance_kummer_equation(
-            (a, b),
-            z * (position / radius),
-            Complex64::new((next - position) / position, 0.0),
-            solutions,
-            f64::EPSILON / 4.0,
-            family,
-        )?;
+        let from = z * (position / radius);
+        let ratio = Complex64::new((next - position) / position, 0.0);
+        let next_solutions =
+            advance_kummer_equation((a, b), from, ratio, solutions, f64::EPSILON / 4.0, family)?;
+        if N == 1 {
+            let (value, derivative) = solutions[0];
+            let across = ErrorGrowth::across((value, derivative / scale));
+            let [other] = advance_kummer_equation(
+                (a, b),
+                from,
+                ratio,
+                [(across.0, across.1 * scale)],
+                0.05,
+                family,
+            )?;
+            error_growth.record(
+                (next_solutions[0].0, next_solutions[0].1 / scale),
+                (other.0, other.1 / scale),
+            );
+        }
+        solutions = next_solutions;
         position = next;
         steps += 1;
     }
-    Ok(solutions.map(|(value, _)| value))
+    let (value, derivative) = solutions[0];
+    let (loss, size) = if N == 1 {
+        let size =
+            (smallest + 1.0) * error_growth.loss() * value.norm().max(derivative.norm() / scale);
+        (size / value.norm(), size)
+    } else {
+        (smallest, smallest * value.norm())
+    };
+    Ok(RegularizedSeries {
+        solutions,
+        loss,
+        size,
+    })
 }
 
 /// `M(a, b, z) / Γ(b)` and its partial derivatives in `a` and `b`, as
@@ -550,10 +784,14 @@ pub(crate) fn kummer_m_regularized_with_parameter_derivatives(
         let exp_z = z.exp();
         return Ok([exp_z * value, -exp_z * d_first, exp_z * (d_first + d_b)]);
     }
-    if let Some(values) = accurate_regularized_series::<3>(a, b, z, family)? {
-        return Ok(values);
+    if let Some(series) = accurate_regularized_series::<3>(a, b, z, family)? {
+        return Ok(series.solutions.map(|(value, _)| value));
     }
-    continue_regularized_series::<3>(a, b, z, family)
+    let continued = continue_regularized_series::<3>(a, b, z, family)?;
+    if continued.loss > MAX_KUMMER_LOSS {
+        return Err(SpecialError::LossOfAccuracy { family });
+    }
+    Ok(continued.solutions.map(|(value, _)| value))
 }
 
 /// Terms of the large-`z` expansion of `U` tried before a larger `|z|`.
@@ -707,9 +945,14 @@ pub(crate) struct ErrorGrowth {
 
 impl ErrorGrowth {
     pub(crate) fn new() -> Self {
+        Self::from_error(1.0)
+    }
+
+    /// The growth from a solution whose relative error is `error`.
+    pub(crate) fn from_error(error: f64) -> Self {
         Self {
             along: 0.0,
-            across: 1.0,
+            across: error,
         }
     }
 
@@ -724,13 +967,23 @@ impl ErrorGrowth {
         solution: (Complex64, Complex64),
         other: (Complex64, Complex64),
     ) {
+        self.record_with_error(solution, other, 1.0);
+    }
+
+    /// [`record`](Self::record) for a step with the relative error `error`.
+    pub(crate) fn record_with_error(
+        &mut self,
+        solution: (Complex64, Complex64),
+        other: (Complex64, Complex64),
+        error: f64,
+    ) {
         // Normalized first, as the squares can underflow.
         let norm = solution.0.norm().max(solution.1.norm());
         let (p, q) = (solution.0 / norm, solution.1 / norm);
         let (r, s) = (other.0 / norm, other.1 / norm);
         let square = p.norm_sqr() + q.norm_sqr();
         self.along += self.across * (p.conj() * r + q.conj() * s).norm() / square;
-        self.across = (self.across * (p * s - q * r).norm() / square).max(1.0);
+        self.across = (self.across * (p * s - q * r).norm() / square).max(error);
     }
 
     /// The relative error of the solution, in units of the error of one step.
@@ -1145,6 +1398,54 @@ pub(crate) fn integrate_power_singularity(
 mod tests {
     use super::*;
     use num_complex::Complex64;
+
+    #[test]
+    fn row_186_kummer_paths_report_loss_of_accuracy() {
+        let a = Complex64::new(-67.48223446012713, 0.5071807245162887);
+        let b = Complex64::new(-55.787815489403386, 15.904161055456726);
+        let z = Complex64::new(30.803674494186073, 51.16378673087209);
+        let direct = kummer_m_series(a, NO_OFFSET, b, z, "test").unwrap();
+        let continued = kummer_m_regularized_estimate(a, b, z, "test").unwrap();
+        let expected = Complex64::new(5.747315852178352e14, -9.590628736101567e13);
+        let direct_error = (direct.0 - expected).norm() / expected.norm();
+        let continued_value = gamma_complex(b) * continued.value;
+        let continued_error = (continued_value - expected).norm() / expected.norm();
+
+        // mpmath at 100 and 200 dps agrees for M(a,b,z) to 4.4e-103 relative.
+        assert!(direct_error > 6e-3 && direct_error < 7e-3);
+        assert!(continued_error > 1e40);
+        assert!(direct.1 / direct.0.norm() > MAX_KUMMER_LOSS);
+        assert!(continued.loss() > MAX_KUMMER_LOSS);
+        let expected_error = Err(SpecialError::LossOfAccuracy { family: "test" });
+        assert_eq!(kummer_m(a, b, z, "test"), expected_error);
+        assert_eq!(kummer_m_regularized(a, b, z, "test"), expected_error);
+    }
+
+    #[test]
+    fn kummer_m_matches_mpmath_for_high_cancellation_representatives() {
+        let cases = [
+            (
+                Complex64::new(-27.31452055835773, -7.97426087303889),
+                Complex64::new(-27.039195617671972, -3.9053589646769992),
+                Complex64::new(35.24846441452166, -38.56278652069923),
+                Complex64::new(-8.747092124557638e17, 2.1748432001396406e17),
+            ),
+            (
+                Complex64::new(-10.766516414258088, 6.025465598930024),
+                Complex64::new(-6.751618227462892, 9.500672828800188),
+                Complex64::new(27.464346944490799, 41.814831983049721),
+                Complex64::new(-3.3673424314874326e7, -2.9767458203429746e7),
+            ),
+        ];
+        // For each exact binary64 input, mpmath at 100 and 200 dps agrees to
+        // better than 2e-101 relative; the tolerance allows the library's
+        // double-precision continuation error.
+        for (a, b, z, expected) in cases {
+            let actual = kummer_m(a, b, z, "test").unwrap();
+            let error = (actual - expected).norm() / expected.norm();
+            assert!(error < 1e-8, "M({a}, {b}, {z}) error {error:e}");
+        }
+    }
 
     /// Reference values from mpmath's `hyperu` at 50 digits: integer and
     /// nearly integer `b`, `Re b < 1`, a terminating series, `Re z < 0` on both

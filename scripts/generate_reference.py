@@ -59,7 +59,8 @@ def agree(a, b, what: str, rel: float = mpf(10) ** (-(DPS - 15)),
         raise RuntimeError(f"cross-check failed for {what}: {a} vs {b}")
 
 
-def write(name: str, definition: str, columns: list[str], rows: list[list[str]]) -> None:
+def write(name: str, definition: str, columns: list[str], rows: list[list[str]], *,
+          working_precision: int = DPS) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     header = [
         f"# dataset: {name}",
@@ -67,7 +68,7 @@ def write(name: str, definition: str, columns: list[str], rows: list[list[str]])
         "# generator: scripts/generate_reference.py",
         f"# mpmath {mpmath.__version__}, scipy {scipy.__version__}, "
         f"python {platform.python_version()}, generated {datetime.date.today().isoformat()}",
-        f"# working precision: {DPS} digits; values written to {DIGITS} digits",
+        f"# working precision: {working_precision} digits; values written to {DIGITS} digits",
         "\t".join(columns),
     ]
     with open(OUT / f"{name}.tsv", "w") as handle:
@@ -654,6 +655,9 @@ def whittaker_near_terminating_table() -> None:
 
 
 def whittaker_complex_tables() -> None:
+    # The complex Wronskian can cancel far beyond the default 50 digits here.
+    previous_dps = mpmath.mp.dps
+    mpmath.mp.dps = 180
     rows = []
     cases = [((0.5, 0.2), (0.75, -0.1), (1.0, 2.0)), ((-1.0, 0.0), (1.5, 0.0), (2.0, -1.0)),
              ((0.0, 1.0), (0.5, 0.5), (0.5, 0.5)), ((2.0, -0.5), (0.3, 0.0), (5.0, 3.0)),
@@ -673,6 +677,10 @@ def whittaker_complex_tables() -> None:
               for real in (13.06, 13.07, 13.08) for sign in (-1.0, 1.0)]
     # Exercise the large-|z| asymptotic branch on and away from the real axis.
     cases += [((0.3, 0.0), (0.7, 0.0), z) for z in ((400.0, 0.0), (200.0, 250.0))]
+    # Large negative arguments where the formula is accurate and avoids radial propagation.
+    cases += [((0.8444525669855167, sign * 3.704683245229406),
+               (-29.22970424375834, -sign * 7.011393523060492),
+               (-449.2217930660054, -sign * 61.68044084675845)) for sign in (-1.0, 1.0)]
     for kappa, mu, z in cases:
         k, m, zz = mpc(*kappa), mpc(*mu), mpc(*z)
         wm, ww = mpmath.whitm(k, m, zz), mpmath.whitw(k, m, zz)
@@ -688,7 +696,8 @@ def whittaker_complex_tables() -> None:
                      *complex_cols(ww), *complex_cols(dw)])
     write("whittaker_complex", "M_{kappa,mu}(z), W_{kappa,mu}(z) on the principal branch and their z-derivatives",
           ["kappa_re", "kappa_im", "mu_re", "mu_im", "z_re", "z_im", "m_re", "m_im", "dm_re", "dm_im",
-           "w_re", "w_im", "dw_re", "dw_im"], rows)
+           "w_re", "w_im", "dw_re", "dw_im"], rows, working_precision=180)
+    mpmath.mp.dps = previous_dps
 
 
 def whittaker_w_complex_large_tables() -> None:
