@@ -224,3 +224,17 @@ fn regularized_m_is_finite_at_its_zeros() {
         assert!(value.norm() < 1e-12, "k = {k}: {value}");
     }
 }
+
+/// The power series overflows here, although its value does not.
+#[test]
+fn regularized_m_survives_overflow_of_its_series() {
+    let value = m_regularized_checked(
+        Complex64::new(-21.958738767810324, -15.3937885578751),
+        Complex64::new(-35.911148508710596, -16.371419675739084),
+        Complex64::new(202.7712877476528, 668.5183478262283),
+    )
+    .unwrap();
+    // mpmath at 60 digits.
+    let expected = Complex64::new(7.82421055294e165, -8.66851849011e165);
+    assert!((value - expected).norm() < 1e-10 * expected.norm());
+}

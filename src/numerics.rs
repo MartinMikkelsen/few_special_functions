@@ -152,8 +152,11 @@ impl KummerEstimate {
         if self.value == Complex64::new(0.0, 0.0) && self.size < f64::MIN_POSITIVE {
             return 0.0;
         }
-        let loss = self.size / self.value.norm();
-        if loss.is_finite() {
+        // The modulus of a partly overflowed sum can be infinite while both of
+        // its components are finite.
+        let norm = self.value.norm();
+        let loss = self.size / norm;
+        if norm.is_finite() && loss.is_finite() {
             loss
         } else {
             f64::INFINITY
